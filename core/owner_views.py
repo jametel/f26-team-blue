@@ -2,16 +2,24 @@
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import models, transaction
 from django.db.models import Count, Q
 from django.http import Http404, HttpResponseBadRequest, HttpResponseForbidden
-from django.shortcuts import redirect
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 
 from core import roles
 from core.decorators import venue_owner_action
-from core.forms import VenueConfigForm
-from core.models import Song, SongRequest, VenueConfig, VenueSongBlacklist, venueGenreFilter
+from core.forms import VenueConfigForm, VenueVibeForm
+from core.models import Song, SongDecision, SongRequest, VenueConfig, VenueSongBlacklist, VenueVibe, VibeFeedback, venueGenreFilter
 from core.services.venue import lock_venue
+from core.services.song_analysis import ensure_analysis
+from core.services.vibe_engine import evaluate_request
+from core.services.vibe_feedback import record_owner_feedback
+from core.services.vibe_worker import queue_mood_analysis
+from core.services.vibe_learning import apply_suggestion, suggestion_for, undo_suggestion
+from core.services.vibe_recommendations import start_prefetch
+from core.services.vibe_references import REVIEW_COUNT, learning_progress, suggest_ranges
 
 
 def owner_context(venue):
@@ -22,12 +30,21 @@ def owner_context(venue):
     )
     members = User.objects.filter(Q(pk=venue.owner_id) | Q(staff_venues=venue)).distinct().order_by("username")
     config = VenueConfig.objects.filter(venue=venue).first() or VenueConfig(venue=venue)
+    vibe = get_vibe(venue, config)
     return {
         "status_counts": status_counts,
         "total_requests": sum(status_counts.values()),
         "users": [{"user": u, "role": roles.get_role(u)} for u in members],
         "assignable_roles": [roles.CUSTOMER, roles.STAFF],
         "music_form": VenueConfigForm(instance=config),
+        "vibe_form": VenueVibeForm(instance=vibe),
+        "vibe_references": venue.vibe_references.select_related('song').order_by('created_at'),
+        "vibe_sources": VenueVibe.objects.filter(venue__owner_id=venue.owner_id).exclude(venue=venue)
+        .select_related('venue').order_by('venue__name') if venue.owner_id else [],
+        "vibe_suggestion": suggestion_for(vibe),
+        "can_undo_vibe": vibe.pk and vibe.adjustments.filter(version=vibe.version, undone_at__isnull=True).exists(),
+        "learning_progress": learning_progress(vibe),
+        "learning_total": REVIEW_COUNT,
         "genre_rules": venueGenreFilter.objects.filter(venue_id=venue).order_by("genre"),
         "blocked_songs": (
             VenueSongBlacklist.objects.filter(venue_id=venue)
@@ -97,7 +114,11 @@ def update_music_rules(request, venue):
     with transaction.atomic():
         venue = lock_venue(venue)
         config = VenueConfig.objects.filter(venue=venue).first() or VenueConfig(venue=venue)
-        form = VenueConfigForm(request.POST, instance=config)
+        values = request.POST.copy()
+        for field in ('min_bpm', 'max_bpm'):
+            if field not in values and getattr(config, field) is not None:
+                values[field] = getattr(config, field)
+        form = VenueConfigForm(values, instance=config)
         if form.is_valid():
             form.save()
             messages.success(request, "Music rules saved.")
@@ -160,6 +181,119 @@ def update_blocked_songs(request, venue):
             if requested is None:
                 messages.error(request, "Choose a song that has been requested at this venue.")
             else:
-                VenueSongBlacklist.objects.get_or_create(venue_id=venue, song_id=requested.song_id)
+                _, created = VenueSongBlacklist.objects.get_or_create(venue_id=venue, song_id=requested.song_id)
+                if created:
+                    record_owner_feedback(venue, requested.song_id, request.user, VibeFeedback.Source.BLOCKED)
                 messages.success(request, f"Blocked \"{requested.song_id.title}\" from new requests.")
+    return _back_to_dashboard(venue)
+
+
+
+def get_vibe(venue, config=None):
+    vibe = VenueVibe.objects.filter(venue=venue).first()
+    if vibe is not None:
+        return vibe
+    config = config or VenueConfig.objects.filter(venue=venue).first() or VenueConfig(venue=venue)
+    return VenueVibe(venue=venue, version=0, min_bpm=config.min_bpm, max_bpm=config.max_bpm)
+
+
+@venue_owner_action
+def venue_vibe(request, venue):
+    action = request.POST.get('action')
+    if action in ('apply_suggestion', 'undo_suggestion'):
+        with transaction.atomic():
+            venue = lock_venue(venue)
+            vibe = get_object_or_404(VenueVibe, venue=venue)
+            changed = apply_suggestion(vibe) if action == 'apply_suggestion' else undo_suggestion(vibe)
+            if changed:
+                messages.success(request, 'Vibe threshold updated.')
+            else:
+                messages.info(request, 'This suggestion is no longer available.')
+        return _back_to_dashboard(venue)
+    if action in ('reference_ranges', 'copy'):
+        vibe = get_vibe(venue)
+        if action == 'copy':
+            source = get_object_or_404(VenueVibe.objects.select_related('venue'), pk=_posted_id(request, 'source'))
+            if not roles.can_own_venue(request.user, source.venue):
+                return HttpResponseForbidden("You do not own the source venue.")
+            initial = {name: getattr(source, name) for name in VenueVibeForm.Meta.fields if name != "mood_weights"}
+        else:
+            initial = suggest_ranges(venue)
+            if not initial:
+                messages.info(request, 'Add at least three reference songs with reliable audio measurements.')
+                return _back_to_dashboard(venue)
+        return render(request, 'core/vibe_preview.html', {
+            'venue': venue, 'vibe_form': VenueVibeForm(instance=vibe, initial=initial),
+        })
+    if action == 'preset':
+        vibe = get_vibe(venue)
+        preset = request.POST.get('preset')
+        if preset not in VenueVibe.PRESETS:
+            return HttpResponseBadRequest('Choose a named preset.')
+        initial = dict(VenueVibe.preset_values(preset), preset=preset,
+                       accept_threshold=None, reject_threshold=None, min_coverage=None)
+        return render(request, 'core/vibe_preview.html',
+                      {'venue': venue, 'vibe_form': VenueVibeForm(instance=vibe, initial=initial)})
+    if action == 'save':
+        with transaction.atomic():
+            venue = lock_venue(venue)
+            form = VenueVibeForm(request.POST, instance=get_vibe(venue))
+            if form.is_valid():
+                vibe = form.save(commit=False)
+                if vibe.pk is None and not SongRequest.objects.filter(venue_id=venue).exists():
+                    vibe.learning_started_at = timezone.now()
+                vibe.version += 1
+                vibe.save()
+                # Find and analyse suitable songs, then queue recommendations, in the background.
+                start_prefetch(venue)
+                messages.success(request, 'Vibe settings saved.')
+                return _back_to_dashboard(venue)
+        return render(request, 'core/vibe_preview.html', {'venue': venue, 'vibe_form': form}, status=400)
+    if action in ('reference', 'never', 'remove_reference'):
+        return change_reference(request, venue, action)
+    if action != 'test':
+        return HttpResponseBadRequest('Unknown Vibe action.')
+    form = VenueVibeForm(request.POST, instance=get_vibe(venue))
+    context = {'venue': venue, 'vibe_form': form}
+    if not form.is_valid():
+        return render(request, 'core/vibe_preview.html', context, status=400)
+    song_id = request.GET.get('song', request.POST.get('song_id', '')).strip()
+    song = Song.objects.filter(pk=song_id).first()
+    if song is None:
+        query = Song.objects.all()
+        for term in song_id.split():
+            query = query.filter(Q(title__icontains=term) | Q(artist__icontains=term))
+        context['matches'] = list(query.order_by('title', 'artist', 'pk')[:15]) if song_id else []
+        context['searched'] = True
+    else:
+        context['song'] = song
+        result = evaluate_request(venue, song, vibe=form.save(commit=False), preview=True)
+        context['result'] = result
+        context['reason_labels'] = SongDecision(reasons=result.reasons).reason_labels
+    return render(request, 'core/vibe_preview.html', context)
+
+
+
+def change_reference(request, venue, action):
+    song = get_object_or_404(Song, pk=request.POST.get('reference_id'))
+    with transaction.atomic():
+        venue = lock_venue(venue)
+        references = venue.vibe_references
+        if action == 'remove_reference':
+            references.filter(song=song).delete()
+        else:
+            if action == 'reference' and references.filter(kind='reference').exclude(song=song).count() >= 10:
+                messages.error(request, 'A venue can have up to ten reference songs.')
+                return _back_to_dashboard(venue)
+            old = references.filter(song=song).values_list('kind', flat=True).first()
+            references.update_or_create(song=song, defaults={'kind': action, 'added_by': request.user})
+            if old != action:
+                source = VibeFeedback.Source.REFERENCE if action == 'reference' else VibeFeedback.Source.NEVER
+                record_owner_feedback(venue, song, request.user, source)
+        VenueVibe.objects.filter(venue=venue).update(version=models.F('version') + 1)
+    if action == 'reference' and song.preview_url:
+        ensure_analysis(song)
+    if action in ('reference', 'never'):
+        queue_mood_analysis(song)
+    messages.success(request, 'Reference songs updated.')
     return _back_to_dashboard(venue)

@@ -27,14 +27,14 @@ except ImportError:
     zxingcpp = None
 
 from core import roles
-from core.models import (Queue, Song, SongDecision, SongFeatures, SongRequest, Venue, VenueConfig,
+from core.models import (Queue, Song, SongDecision, SongSignal, SongRequest, Venue, VenueConfig, VenueVibe,
                          VenueSongBlacklist, venueGenreFilter)
 from core.services.queue import move_queue_entry, set_queue_priority, update_request_status
 from core.services.audius import AudiusClient, AudiusError
 from core.services.itunes import ITunesClient, ITunesError
 from django.core.cache import cache
 from core.services.musicbrainz import MusicBrainzClient, MusicBrainzError
-from core.services.song_features import FeatureData, get_song_features, refresh_song_features
+from core.services.song_signals import ANALYZER_VERSION, resolve_profile, write_signal
 from core.services.vibe_engine import evaluate_request
 from core.services.venue import lock_venue
 
@@ -439,7 +439,7 @@ class RequestFlowTests(TestCase):
         response = self.client.get(reverse("song_search"), {"q": "New song"})
         self.assertContains(response, "New song")
         song = Song.objects.get(id="new-id")
-        self.assertIsNone(get_song_features(song))
+        self.assertEqual(resolve_profile(song), {})
 
 
 class OwnerRoleManagementTests(TestCase):
@@ -506,52 +506,23 @@ class VenuePolicyTests(TestCase):
             VenueConfig.objects.create(venue=self.venue, min_bpm=120, max_bpm=80)
 
 
-class SongFeaturesTests(TestCase):
-    def setUp(self):
-        self.song = Song.objects.create(title='Metadata song', artist='Artist', id='metadata')
-
-    def test_refresh_saves_valid_provider_data(self):
-        provider = type('Provider', (), {'fetch': lambda self, song: FeatureData(
-            source='manual', genre='Jazz', bpm=90, is_explicit=False,
-        )})()
-        features = refresh_song_features(self.song, provider)
-        self.assertEqual(features.bpm, 90)
-        self.assertIs(features.is_explicit, False)
-        self.assertEqual(features.source, 'manual')
-        self.assertIsNotNone(features.refreshed_at)
-        self.assertEqual(get_song_features(self.song).pk, features.pk)
-
-    def test_unavailable_provider_keeps_cached_data(self):
-        cached = SongFeatures.objects.create(song=self.song, source='manual', bpm=100)
-        provider = type('Provider', (), {'fetch': lambda self, song: None})()
-        self.assertEqual(refresh_song_features(self.song, provider).pk, cached.pk)
-        self.assertEqual(get_song_features(self.song).bpm, 100)
-
-    def test_invalid_provider_data_does_not_replace_the_cache(self):
-        SongFeatures.objects.create(song=self.song, source='manual', bpm=100)
-        provider = type('Provider', (), {'fetch': lambda self, song: FeatureData(source='bad', bpm=-1)})()
-        with self.assertRaises(ValidationError):
-            refresh_song_features(self.song, provider)
-        self.assertEqual(get_song_features(self.song).bpm, 100)
-
-
 class ManualMetadataAdminTests(TestCase):
     def test_manual_values_require_confirmation_and_save_provenance(self):
         from django.contrib import admin
-        from core.admin import SongFeaturesAdmin, VerifiedSongFeaturesForm
+        from core.admin import SongSignalAdmin, VerifiedSongSignalForm
         song = Song.objects.create(id='manual-form-test', title='Manual', artist='Artist')
-        values = {'song': song.pk, 'genre': 'Jazz', 'bpm': 100, 'is_explicit': 'False',
+        values = {'song': song.pk, 'name': 'tempo', 'value_num': 100, 'confidence': 1,
                   'evidence_source': 'Venue records'}
-        form = VerifiedSongFeaturesForm(data=values)
+        form = VerifiedSongSignalForm(data=values)
         self.assertFalse(form.is_valid())
         self.assertIn('confirm_verified', form.errors)
         values['confirm_verified'] = 'on'
-        form = VerifiedSongFeaturesForm(data=values)
+        form = VerifiedSongSignalForm(data=values)
         self.assertTrue(form.is_valid(), form.errors)
         instance = form.save(commit=False)
-        SongFeaturesAdmin(SongFeatures, admin.site).save_model(None, instance, form, False)
+        SongSignalAdmin(SongSignal, admin.site).save_model(None, instance, form, False)
         self.assertEqual(instance.source, 'manual-verified:Venue records')
-        self.assertIsNotNone(instance.refreshed_at)
+        self.assertIsNotNone(instance.measured_at)
 
 
 class VenueRequestIsolationTests(TestCase):
@@ -614,23 +585,25 @@ class VibeEngineTests(TestCase):
         self.venue = Venue.objects.create(name='Vibe venue')
         self.config = VenueConfig.objects.create(venue=self.venue, min_bpm=80, max_bpm=120)
         self.song = Song.objects.create(title='Vibe song', artist='Artist', id='vibe-song')
-        self.features = SongFeatures.objects.create(
-            song=self.song, source='manual-verified:test', genre='Jazz', bpm=80, is_explicit=False, refreshed_at=timezone.now(),
-        )
+        self.bpm = write_signal(self.song, 'tempo', 'manual-verified:test', number=80)
+        self.genre = write_signal(self.song, 'genre', 'manual-verified:test', text='Jazz')
+        self.explicit = write_signal(self.song, 'explicit', 'manual-verified:test', number=0)
+        self.signals = [self.bpm, self.genre, self.explicit]
         venueGenreFilter.objects.create(venue_id=self.venue, genre='Jazz', is_allowed=True)
 
     def test_matching_song_and_bpm_boundaries_are_accepted(self):
         self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'ACCEPT')
-        self.features.bpm = 120
-        self.features.save()
+        self.bpm.value_num = 120
+        self.bpm.save()
         self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'ACCEPT')
 
     def test_blacklist_genre_explicit_and_bpm_rules_reject(self):
         VenueSongBlacklist.objects.create(venue_id=self.venue, song_id=self.song)
-        self.features.genre = 'Rock'
-        self.features.bpm = 121
-        self.features.is_explicit = True
-        self.features.save()
+        self.genre.value_text = 'Rock'
+        self.bpm.value_num = 121
+        self.explicit.value_num = 1
+        for signal in self.signals:
+            signal.save()
         result = evaluate_request(self.venue, self.song)
         self.assertEqual(result.outcome, 'REJECT')
         self.assertEqual(set(result.reasons), {
@@ -638,10 +611,7 @@ class VibeEngineTests(TestCase):
         })
 
     def test_unknown_values_follow_each_venue_policy(self):
-        self.features.is_explicit = None
-        self.features.genre = None
-        self.features.bpm = None
-        self.features.save()
+        self.song.signals.all().delete()
         self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'REVIEW')
         self.config.unknown_policy = VenueConfig.UnknownPolicy.ACCEPT
         self.config.save()
@@ -653,32 +623,25 @@ class VibeEngineTests(TestCase):
         self.assertEqual(set(result.reasons), {'explicit_unknown', 'genre_unknown', 'bpm_unknown'})
 
     def test_unverified_provider_values_are_unknown(self):
-        self.features.source = 'unverified-provider'
-        self.features.save()
+        self.song.signals.update(source='unverified-provider')
         self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'REVIEW')
 
     def test_stale_and_unverified_metadata_require_review(self):
-        self.features.refreshed_at = timezone.now() - timedelta(days=91)
-        self.features.save()
+        self.song.signals.update(measured_at=timezone.now() - timedelta(days=91))
         self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'REVIEW')
-        self.features.refreshed_at = timezone.now()
-        self.features.source = 'unverified-provider'
-        self.features.save()
+        self.song.signals.update(measured_at=timezone.now(), source='unverified-provider')
         self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'REVIEW')
 
     def test_missing_verification_timestamp_requires_review(self):
-        self.features.refreshed_at = None
-        self.features.save()
+        self.song.signals.update(measured_at=None)
         self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'REVIEW')
 
     def test_legacy_features_are_not_treated_as_verified(self):
-        self.features.source = 'legacy-unverified'
-        self.features.save()
+        self.song.signals.update(source='legacy-unverified')
         self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'REVIEW')
 
     def test_request_records_review_or_rejection(self):
-        self.features.is_explicit = None
-        self.features.save()
+        self.song.signals.filter(name='explicit').delete()
         url = reverse('venue_request_song', args=[self.venue.slug, self.song.pk])
         self.client.post(url)
         decision = SongDecision.objects.get()
@@ -1002,7 +965,8 @@ class RequestIntegrationTests(TestCase):
         venue.staff.add(staff)
         VenueConfig.objects.create(venue=venue, min_bpm=80, max_bpm=120)
         song = Song.objects.create(title='Integration song', artist='Artist', id='integration')
-        SongFeatures.objects.create(song=song, source='manual-verified:test', bpm=100, is_explicit=False, refreshed_at=timezone.now())
+        write_signal(song, 'tempo', 'manual-verified:test', number=100)
+        write_signal(song, 'explicit', 'manual-verified:test', number=0)
 
         self.client.get(reverse('select_venue', args=[venue.slug]))
         search = self.client.get(reverse('venue_song_search', args=[venue.slug]), {'q': 'Integration'})
@@ -1059,12 +1023,12 @@ class RequestSubmissionConcurrencyTests(TransactionTestCase):
                     both_attempted.set()
             return lock_venue(venue)
 
-        def pause_first(venue, song):
+        def pause_first(venue, song, **options):
             if not first_evaluation.is_set():
                 first_evaluation.set()
                 if not release.wait(10):
                     raise TimeoutError('Concurrent requests were not released')
-            return evaluate_request(venue, song)
+            return evaluate_request(venue, song, **options)
 
         def submit(client, venue, song):
             from django.db import connections
@@ -1159,11 +1123,11 @@ class AvailabilityConcurrencyTests(TransactionTestCase):
                 toggle_attempted.set()
             return lock_venue(venue_arg)
 
-        def paused_evaluation(venue_arg, song_arg):
+        def paused_evaluation(venue_arg, song_arg, **options):
             evaluating.set()
             if not finish_request.wait(10):
                 raise TimeoutError('Request was not released')
-            return evaluate_request(venue_arg, song_arg)
+            return evaluate_request(venue_arg, song_arg, **options)
 
         def submit():
             from django.db import connections
@@ -1775,8 +1739,8 @@ class RuleOutcomeTests(TestCase):
 
     def song(self, key, bpm):
         song = Song.objects.create(id=f'outcome-{key}', title=f'{key} tune', artist='Artist')
-        SongFeatures.objects.create(song=song, source='manual-verified:test', bpm=bpm, is_explicit=False,
-                                    refreshed_at=timezone.now())
+        write_signal(song, 'tempo', 'manual-verified:test', number=bpm)
+        write_signal(song, 'explicit', 'manual-verified:test', number=0)
         return song
 
     def request(self, song):
@@ -1965,17 +1929,20 @@ class ITunesSearchTests(TestCase):
 
     def test_catalog_genre_and_explicit_label_are_trusted_features(self):
         self.search(itunes_item(1001, trackExplicitness='cleaned'))
-        features = get_song_features(Song.objects.get(pk='itunes:1001'))
-        self.assertEqual((features.source, features.genre, features.is_explicit), ('itunes', 'Pop', False))
-        self.assertEqual(evaluate_request(self.venue, features.song).outcome, SongDecision.Outcome.ACCEPT)
+        song = Song.objects.get(pk='itunes:1001')
+        profile = resolve_profile(song)
+        self.assertEqual((profile['genre'].source, profile['genre'].value_text, profile['explicit'].value_num),
+                         ('itunes', 'Pop', 0))
+        self.assertEqual(evaluate_request(self.venue, song).outcome, SongDecision.Outcome.ACCEPT)
 
     def test_manually_verified_details_are_not_overwritten(self):
         song = Song.objects.create(id='itunes:1001', title='Clean Song', artist='Catalog Artist')
-        SongFeatures.objects.create(song=song, source='manual-verified:liner notes', genre='Jazz', bpm=90,
-                                    refreshed_at=timezone.now())
+        write_signal(song, 'genre', 'manual-verified:liner notes', text='Jazz')
+        write_signal(song, 'tempo', 'manual-verified:liner notes', number=90)
         self.search(itunes_item(1001))
-        features = get_song_features(song)
-        self.assertEqual((features.source, features.genre, features.bpm), ('manual-verified:liner notes', 'Jazz', 90))
+        profile = resolve_profile(song)
+        self.assertEqual((profile['genre'].source, profile['genre'].value_text, profile['tempo'].value_num),
+                         ('manual-verified:liner notes', 'Jazz', 90))
 
     def test_blocked_genre_is_declined_and_a_fitting_song_is_queued(self):
         venueGenreFilter.objects.create(venue_id=self.venue, genre='hip-hop/rap', is_allowed=False)
@@ -2055,3 +2022,638 @@ class VenueDashboardLayoutTests(TestCase):
     def test_status_endpoint_is_limited_to_the_venue_team(self):
         self.client.force_login(make_user('layout_outsider', roles.STAFF))
         self.assertEqual(self.client.get(self.status_url).status_code, 403)
+
+
+class VibeProfileTests(TestCase):
+    def setUp(self):
+        self.owner = make_user('vibe_settings_owner', roles.OWNER)
+        self.venue = Venue.objects.create(name='Listening room', owner=self.owner)
+        self.vibe = VenueVibe.objects.create(venue=self.venue, min_bpm=80, max_bpm=110)
+        self.song = Song.objects.create(id='profile-song', title='Example', artist='Artist')
+        write_signal(self.song, 'explicit', 'itunes', number=0)
+
+    def test_half_time_matches_at_reduced_confidence(self):
+        write_signal(self.song, 'tempo', ANALYZER_VERSION, number=172, alternatives=(86, 344), confidence=.8)
+        result = evaluate_request(self.venue, self.song)
+        self.assertEqual(result.outcome, 'ACCEPT')
+        self.assertEqual(result.inputs['components']['tempo']['matched_value'], 86)
+        self.assertAlmostEqual(result.inputs['coverage'], .68)
+        self.vibe.half_time_counts = False
+        self.vibe.save()
+        result = evaluate_request(self.venue, self.song)
+        self.assertEqual(result.outcome, 'REJECT')
+        self.assertEqual(result.inputs['score'], 0)
+
+    def test_energy_distance_and_thresholds_explain_decisions(self):
+        self.vibe.min_bpm = self.vibe.max_bpm = None
+        self.vibe.max_energy = .6
+        self.vibe.save()
+        for energy, outcome in ((.5, 'ACCEPT'), (.66, 'REVIEW'), (.9, 'REJECT')):
+            write_signal(self.song, 'energy', ANALYZER_VERSION, number=energy)
+            result = evaluate_request(self.venue, self.song)
+            self.assertEqual(result.outcome, outcome)
+        self.assertEqual(result.reasons, ['energy_above_range'])
+        self.vibe.strictness = 'relaxed'
+        self.vibe.save()
+        write_signal(self.song, 'energy', ANALYZER_VERSION, number=.66)
+        self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'ACCEPT')
+
+    def test_coverage_and_hard_genre_family_rules(self):
+        write_signal(self.song, 'tempo', ANALYZER_VERSION, number=90, confidence=.2)
+        self.assertEqual(evaluate_request(self.venue, self.song).reasons, ['vibe_low_coverage'])
+        config = VenueConfig.objects.create(venue=self.venue, unknown_policy='ACCEPT')
+        self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'ACCEPT')
+        config.unknown_policy = 'REJECT'
+        config.save()
+        self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'REJECT')
+        write_signal(self.song, 'tempo', ANALYZER_VERSION, number=90, confidence=.95)
+        write_signal(self.song, 'genre', 'itunes', text='Hip-Hop/Rap')
+        venueGenreFilter.objects.create(venue_id=self.venue, genre='family:hip-hop', is_allowed=False)
+        result = evaluate_request(self.venue, self.song)
+        self.assertEqual(result.outcome, 'REJECT')
+        self.assertIn('genre_not_allowed', result.reasons)
+
+    def test_profile_priority_and_freshness(self):
+        old = timezone.now() - timedelta(days=91)
+        write_signal(self.song, 'tempo', 'itunes', number=100)
+        write_signal(self.song, 'tempo', 'librosa:old', number=150)
+        write_signal(self.song, 'tempo', ANALYZER_VERSION, number=86, measured_at=old)
+        write_signal(self.song, 'energy', 'manual-verified:old', number=.1, measured_at=old)
+        write_signal(self.song, 'genre', 'itunes', text='Rock', measured_at=old)
+        self.assertEqual(resolve_profile(self.song)['tempo'].value_num, 86)
+        self.assertNotIn('genre', resolve_profile(self.song))
+        self.assertNotIn('energy', resolve_profile(self.song))
+        write_signal(self.song, 'tempo', 'manual-verified:tapped', number=94)
+        self.assertEqual(resolve_profile(self.song)['tempo'].value_num, 94)
+
+    def test_owner_can_load_preset_test_unsaved_settings_and_save(self):
+        url = reverse('venue_vibe', args=[self.venue.slug])
+        self.client.force_login(make_user('different_vibe_owner', roles.OWNER))
+        self.assertEqual(self.client.post(url, {'action': 'save'}).status_code, 403)
+        self.client.force_login(self.owner)
+        response = self.client.post(url, {'action': 'preset', 'preset': 'lounge'})
+        self.assertEqual(response.context['vibe_form']['min_energy'].value(), .35)
+        data = {'preset': 'lounge', 'strictness': 'balanced', 'min_bpm': '85', 'max_bpm': '120',
+                'half_time_counts': 'on', 'min_energy': '.35', 'max_energy': '.70'}
+        response = self.client.post(url, {**data, 'action': 'test', 'song_id': self.song.pk})
+        self.assertContains(response, 'Coverage')
+        self.assertFalse(SongRequest.objects.exists())
+        self.assertFalse(SongDecision.objects.exists())
+        self.assertEqual(self.client.post(url, {**data, 'action': 'save', 'min_energy': '.9'}).status_code, 400)
+        self.assertEqual(self.client.post(url, {**data, 'action': 'save'}).status_code, 302)
+        self.vibe.refresh_from_db()
+        self.assertEqual((self.vibe.version, self.vibe.min_energy, self.vibe.min_bpm), (2, .35, 85))
+
+    @patch('core.services.song_analysis.analyze_preview')
+    def test_request_analyzes_and_reuses_a_shared_profile(self, analyzer):
+        from core.services.audio_analysis import AudioFeatures
+        from core.services.playback import save_itunes_song
+
+        track = ITunesClient._normalize(itunes_item(1001))
+        song = save_itunes_song(track)
+        analyzer.return_value = AudioFeatures(90, .9, (45, 180), .5, -12, .7)
+        self.client.post(reverse('venue_request_song', args=[self.venue.slug, song.pk]))
+        request = SongRequest.objects.get(song_id=song)
+        self.assertEqual(request.status, SongRequest.APPROVED)
+        snapshot = request.decisions.get().inputs
+        self.assertEqual(snapshot['score'], 1)
+        self.assertEqual(snapshot['vibe_version'], self.vibe.version)
+        self.assertEqual(snapshot['analyzer_version'], ANALYZER_VERSION)
+        save_itunes_song(track)
+        self.assertEqual(resolve_profile(song)['energy'].value_num, .5)
+        analyzer.assert_called_once()
+
+
+class SyntheticAudioTests(SimpleTestCase):
+    def test_synthetic_clicks_noise_and_silence(self):
+        import numpy as np
+        from core.services.audio_analysis import SAMPLE_RATE, analyze_samples
+        rng = np.random.default_rng(9)
+        sample_count = SAMPLE_RATE * 14
+        audio = np.zeros(sample_count, dtype=np.float32)
+        for at in range(0, sample_count, SAMPLE_RATE // 2):
+            audio[at:at+350] = rng.normal(0, .2, 350)
+        clicks = analyze_samples(audio)
+        self.assertLess(min(abs(x - 120) for x in (clicks.tempo, *clicks.candidates)), 2)
+        self.assertGreater(clicks.tempo_confidence, .5)
+        self.assertEqual(len(clicks.candidates), 2)
+        noise = analyze_samples(rng.normal(0, .25, sample_count).astype('float32'))
+        quiet = analyze_samples((.001 * np.sin(np.arange(sample_count) * .06)).astype('float32'))
+        self.assertGreater(noise.energy, quiet.energy)
+        self.assertEqual(analyze_samples(np.zeros_like(audio)).energy, 0)
+
+    def test_download_rejects_invalid_inputs(self):
+        from time import monotonic
+        from core.services.audio_analysis import AnalysisError, MAX_BYTES, download_preview
+        with self.assertRaises(AnalysisError):
+            download_preview('http://itunes.apple.com/a', monotonic() + 1)
+        with self.assertRaises(AnalysisError):
+            download_preview('https://itunes.apple.com.example.com/a', monotonic() + 1)
+        with patch('core.services.audio_analysis.requests.get') as get:
+            response = get.return_value.__enter__.return_value
+            for status, content_type, length in ((404, 'audio/x-m4p', 1), (200, 'text/html', 1),
+                                                 (200, 'audio/x-m4p', MAX_BYTES + 1)):
+                response.status_code = status
+                response.headers = {'Content-Type': content_type, 'Content-Length': str(length)}
+                with self.assertRaises(AnalysisError):
+                    download_preview('https://audio.itunes.apple.com/a', monotonic() + 1)
+
+    def test_request_wait_has_a_deadline(self):
+        from threading import Event
+        from core.services.audio_analysis import AnalysisError, analyze_preview
+        release = Event()
+        with patch('core.services.audio_analysis._analyze_preview', side_effect=lambda *args: release.wait(1)):
+            try:
+                with self.assertRaisesMessage(AnalysisError, 'timed out'):
+                    analyze_preview('https://audio.itunes.apple.com/a', limit=.01)
+            finally:
+                release.set()
+
+
+class VibeReferenceTests(TestCase):
+    def setUp(self):
+        self.owner = make_user('ref_owner', roles.OWNER)
+        self.venue = Venue.objects.create(name='New reference venue', owner=self.owner)
+        self.client.force_login(self.owner)
+        self.url = reverse('venue_vibe', args=[self.venue.slug])
+
+    def test_references_suggest_ranges_and_never_play_is_scoped(self):
+        from core.services.vibe_references import suggest_ranges
+
+        for index, (tempo, energy) in enumerate(((90, .35), (100, .5), (110, .65))):
+            song = Song.objects.create(id=f'reference-{index}', title=f'Reference {index}', artist='Artist')
+            write_signal(song, 'tempo', ANALYZER_VERSION, number=tempo)
+            write_signal(song, 'energy', ANALYZER_VERSION, number=energy)
+            write_signal(song, 'explicit', 'itunes', number=0)
+            self.assertEqual(self.client.post(self.url, {'action': 'reference', 'reference_id': song.pk}).status_code, 302)
+        self.assertEqual(suggest_ranges(self.venue),
+                         {'min_bpm': 87, 'max_bpm': 113, 'min_energy': .35, 'max_energy': .65})
+        self.client.post(self.url, {'action': 'never', 'reference_id': song.pk})
+        self.assertEqual(evaluate_request(self.venue, song).outcome, 'REJECT')
+        self.assertEqual(evaluate_request(Venue.objects.create(name='Elsewhere'), song).outcome, 'ACCEPT')
+
+    def test_initial_review_ends_after_twenty_eligible_requests(self):
+        from core.services.vibe_engine import record_decision
+        from core.services.vibe_references import learning_progress
+
+        self.client.post(self.url, {'action': 'save', 'preset': 'custom', 'strictness': 'balanced'})
+        vibe = VenueVibe.objects.get(venue=self.venue)
+        song = Song.objects.create(id='learning-song', title='Song', artist='Artist')
+        self.assertNotIn('learning_sample', evaluate_request(self.venue, song).inputs)
+        write_signal(song, 'explicit', 'itunes', number=0)
+        for index in range(20):
+            self.assertEqual(learning_progress(vibe), index)
+            decision = evaluate_request(self.venue, song)
+            self.assertEqual(decision.reasons, ['vibe_learning_period'])
+            record_decision(self.venue, song, decision)
+        self.assertEqual(evaluate_request(self.venue, song).outcome, 'ACCEPT')
+
+
+class VibeFeedbackTests(TestCase):
+    def setUp(self):
+        self.venue = Venue.objects.create(name='Learning venue')
+        self.vibe = VenueVibe.objects.create(venue=self.venue, learning_mode='auto')
+        self.staff = make_user('vibe_feedback_staff', roles.STAFF)
+        self.venue.staff.add(self.staff)
+        self.song = Song.objects.create(id='vibe-feedback', title='Song', artist='Artist')
+
+    def test_staff_actions_and_completed_play_are_feedback(self):
+        from core.models import VibeFeedback
+
+        requests_to_approve = [
+            SongRequest.objects.create(song_id=self.song, venue_id=self.venue) for _ in range(3)
+        ]
+        approve, remove, reject = requests_to_approve
+        self.client.force_login(self.staff)
+        for row in (approve, remove):
+            self.client.post(reverse('venue_update_request', args=[self.venue.slug, row.pk]), {'status': 'APPROVED'})
+        remove_entry = Queue.objects.get(song_request_id=remove)
+        self.client.post(reverse('venue_change_queue', args=[self.venue.slug, remove_entry.pk]),
+                         {'action': 'remove', 'reason': 'repetition'})
+        self.client.post(reverse('venue_update_request', args=[self.venue.slug, reject.pk]),
+                         {'status': 'REJECTED', 'reason': 'energy'})
+        update_request_status(self.venue, approve.pk, SongRequest.PLAYED, staff_user=self.staff, playback_completed=True)
+        rows = VibeFeedback.objects.order_by('pk').values_list('source', 'label', 'weight', 'reason')
+        self.assertEqual(list(rows), [('approved', 1, 1, ''), ('approved', 1, 1, ''),
+                                     ('removed', -1, 1, 'repetition'), ('rejected', -1, 1, 'energy'),
+                                     ('played', 1, .3, '')])
+        automatic = SongRequest.objects.create(song_id=self.song, venue_id=self.venue)
+        update_request_status(self.venue, automatic.pk, SongRequest.APPROVED)
+        self.assertFalse(VibeFeedback.objects.filter(request=automatic).exists())
+
+    def test_suggestions_need_support_and_can_be_undone(self):
+        from core.models import VibeFeedback
+        from core.services.vibe_learning import apply_suggestion, suggestion_for, undo_suggestion
+
+        for index in range(10):
+            song = Song.objects.create(id=f'vibe-suggestion-{index}', title='Suggestion', artist='Artist')
+            VibeFeedback.objects.create(venue=self.venue, song=song, label=1, weight=1, source='approved',
+                                       score_at_time=.65, vibe_version=self.vibe.version)
+            if index < 9:
+                self.assertIsNone(suggestion_for(self.vibe))
+        self.assertTrue(apply_suggestion(self.vibe, automatic=True))
+        self.assertAlmostEqual(self.vibe.accept_threshold, .65)
+        self.assertEqual(self.vibe.version, 2)
+        self.assertFalse(apply_suggestion(self.vibe, automatic=True))
+        self.assertTrue(undo_suggestion(self.vibe))
+        self.assertIsNone(self.vibe.accept_threshold)
+        self.assertEqual(self.vibe.version, 3)
+
+    def test_centroid_weights_fade_and_hard_rules_win(self):
+        from core.models import VibeFeedback
+        from core.services.vibe_learning import learned_component, train_venue_model
+
+        for index in range(30):
+            VibeFeedback.objects.create(venue=self.venue, song=self.song, label=1 if index < 15 else -1,
+                                       weight=1, source='approved' if index < 15 else 'rejected',
+                                       inputs={'energy': .2 if index < 15 else .8, 'tempo': 90})
+        earlier = VibeFeedback.objects.filter(label=1).first()
+        VibeFeedback.objects.filter(pk=earlier.pk).update(
+            inputs={'energy': .9}, created_at=timezone.now() - timedelta(days=300))
+        model = train_venue_model(self.venue)
+        self.assertEqual(model.kind, 'centroid')
+        self.assertLess(model.params['1']['energy'], .21)
+        part, version = learned_component(self.vibe, {'energy': .2, 'tempo': 90})
+        self.assertEqual(part['weight'], .3)
+        self.assertEqual(version, model.version)
+        write_signal(self.song, 'explicit', 'itunes', number=1)
+        self.assertEqual(evaluate_request(self.venue, self.song).reasons, ['explicit_content'])
+
+    def test_logistic_activation_requires_improvement_on_newest_labels(self):
+        from core.models import VibeFeedback
+        from core.services.vibe_learning import train_venue_model
+
+        for index in range(150):
+            positive = index % 2 == 0
+            VibeFeedback.objects.create(
+                venue=self.venue, song=self.song, label=1 if positive else -1,
+                weight=1, source='approved' if positive else 'rejected',
+                inputs={'energy': .5, 'genre_family': 'jazz' if positive else 'rock'},
+            )
+        model = train_venue_model(self.venue)
+        self.assertEqual(model.kind, 'logistic')
+        self.assertLess(model.metrics['brier'], model.metrics['baseline_brier'])
+        self.assertEqual(model.metrics['holdout'], 30)
+        self.assertEqual(train_venue_model(self.venue).pk, model.pk)
+
+
+@override_settings(VIBE_MOOD_ENABLED=True)
+class VibeWorkerTests(TransactionTestCase):
+    def test_two_threads_claim_one_job_and_store_results(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from django.db import connection
+        from core.models import SongEmbedding
+        from core.services.audio_model import MODEL_SOURCE, MOODS
+        from core.services.vibe_worker import claim_job, process_job, queue_mood_analysis
+
+        song = Song.objects.create(id='itunes:10', title='Preview', artist='Artist',
+                                   playback_provider='itunes', playback_id='10',
+                                   preview_url='https://audio.itunes.apple.com/10.m4a')
+        queue_mood_analysis(song)
+
+        def claim_once():
+            try:
+                return claim_job()
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claimed = [job for job in pool.map(lambda _: claim_once(), range(2)) if job]
+        self.assertEqual(len(claimed), 1)
+        vector = [0.01] * 512
+        with patch('core.services.vibe_worker.describe_preview', return_value=(vector, dict.fromkeys(MOODS, .6))):
+            self.assertTrue(process_job(claimed[0]))
+        self.assertEqual(SongEmbedding.objects.get(song=song, model=MODEL_SOURCE).vector, vector)
+        self.assertEqual(resolve_profile(song)['mood_chill'].value_num, .6)
+        self.assertIsNone(claim_job())
+
+
+class VibeCatalogAndBackfillTests(TestCase):
+    def test_registered_adapter_can_supply_catalog_facts(self):
+        from core.services.catalog import ADAPTERS, CatalogTrack
+
+        class Adapter:
+            def search(self, query):
+                return [CatalogTrack('demo', '42', query, 'Artist', genre_raw='House',
+                                     explicit_raw='clean', explicit=False)]
+
+        venue = Venue.objects.create(name='Adapter venue')
+        with patch.dict(ADAPTERS, demo=Adapter), override_settings(
+            SEARCH_PROVIDERS=['demo'], TRUSTED_FEATURE_SOURCES=('demo',),
+        ):
+            response = self.client.get(reverse('venue_song_search', args=[venue.slug]), {'q': 'Demo'})
+            self.assertContains(response, 'Demo')
+            self.assertEqual(resolve_profile(Song.objects.get(pk='demo:42'))['genre_family'].value_text, 'electronic')
+            self.client.post(reverse('venue_request_song', args=[venue.slug, 'demo:42']))
+        self.assertEqual(SongRequest.objects.get(song_id='demo:42').status, 'APPROVED')
+
+    @patch('core.management.commands.analyze_songs.warm_up')
+    @patch('core.services.song_analysis.analyze_preview')
+    def test_backfill_file_is_idempotent_and_missing_is_reported(self, analyzer, _):
+        from io import StringIO
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from django.core.management import call_command
+        from core.services.audio_analysis import AudioFeatures
+        from core.services.playback import save_itunes_song
+
+        song = save_itunes_song(ITunesClient._normalize(itunes_item(1001)))
+        analyzer.return_value = AudioFeatures(90, .9, (45, 180), .5, -12, .7)
+        with TemporaryDirectory() as directory:
+            path = Path(directory, 'songs.txt')
+            path.write_text('1001\n9999\n', encoding='utf-8')
+            output, errors = StringIO(), StringIO()
+            call_command('analyze_songs', '--file', str(path), stdout=output, stderr=errors)
+            self.assertIn('1 done; 1 unavailable', output.getvalue())
+            self.assertIn('itunes:9999', errors.getvalue())
+            call_command('analyze_songs', '--missing', stdout=StringIO())
+        analyzer.assert_called_once()
+        self.assertEqual(resolve_profile(song)['tempo'].value_num, 90)
+
+    @patch('core.services.song_analysis.analyze_preview')
+    def test_analysis_failures_stop_retrying_and_requests_finish(self, analyzer):
+        from core.models import SongAnalysis
+        from core.services.audio_analysis import AnalysisError
+        from core.services.playback import save_itunes_song
+        from core.services.song_analysis import MAX_ATTEMPTS
+
+        venue = Venue.objects.create(name='Analysis fallback')
+        VenueVibe.objects.create(venue=venue, min_bpm=80, max_bpm=110)
+        song = save_itunes_song(ITunesClient._normalize(itunes_item(1001)))
+        analyzer.side_effect = AnalysisError('timed out')
+        for index in range(MAX_ATTEMPTS + 1):
+            result = evaluate_request(venue, song)
+            self.assertEqual(result.outcome, 'REVIEW')
+            SongAnalysis.objects.filter(song=song).update(analyzed_at=timezone.now() - timedelta(hours=1))
+        self.assertEqual(analyzer.call_count, MAX_ATTEMPTS)
+        self.assertEqual(SongAnalysis.objects.get(song=song).status, 'failed')
+
+
+class SignalUpgradeTests(TransactionTestCase):
+    def test_upgrade_preserves_source_and_false_explicit_value(self):
+        from django.db import connection
+        from django.db.migrations.executor import MigrationExecutor
+
+        executor = MigrationExecutor(connection)
+        newest = executor.loader.graph.leaf_nodes()
+        target = ('core', '0023_song_catalog_details')
+        executor.migrate([target])
+        try:
+            old = executor.loader.project_state([target]).apps
+            song = old.get_model('core', 'Song').objects.create(pk='signal-upgrade', title='Song', artist='Artist')
+            timestamp = timezone.now()
+            old.get_model('core', 'SongFeatures').objects.create(
+                song=song, source='manual-verified:proof', bpm=95, is_explicit=False, refreshed_at=timestamp,
+            )
+            MigrationExecutor(connection).migrate(newest)
+            rows = SongSignal.objects.filter(song_id=song.pk).order_by('name')
+            self.assertEqual(list(rows.values_list('name', 'value_num', 'source', 'measured_at')), [
+                ('explicit', 0, 'manual-verified:proof', timestamp),
+                ('tempo', 95, 'manual-verified:proof', timestamp),
+            ])
+        finally:
+            MigrationExecutor(connection).migrate(newest)
+
+
+class ReviewFixTests(TestCase):
+    """Fixes from the PR #52 review."""
+
+    def setUp(self):
+        self.venue = Venue.objects.create(name='Review fix venue')
+        self.song = Song.objects.create(id='itunes:9001', title='Fix song', artist='Artist', playback_provider='itunes',
+                                        playback_id='9001', preview_url='https://audio-ssl.itunes.apple.com/x.m4a')
+        write_signal(self.song, 'explicit', 'itunes', number=0)
+
+    def test_preview_analysis_runs_before_the_venue_lock(self):
+        from core import views
+
+        VenueVibe.objects.create(venue=self.venue, min_energy=.2, max_energy=.8)
+        events = []
+        real_lock = views.lock_venue
+        with patch('core.services.vibe_engine.ensure_analysis', side_effect=lambda song: events.append('analysis')),                 patch('core.views.lock_venue', side_effect=lambda venue: events.append('lock') or real_lock(venue)):
+            self.client.get(reverse('select_venue', args=[self.venue.slug]))
+            self.client.post(reverse('venue_request_song', args=[self.venue.slug, self.song.pk]))
+        self.assertEqual(events, ['analysis', 'lock'])
+
+    def test_evaluation_under_the_lock_never_downloads(self):
+        VenueVibe.objects.create(venue=self.venue, min_energy=.2, max_energy=.8)
+        with patch('core.services.vibe_engine.ensure_analysis') as analysis:
+            evaluate_request(self.venue, self.song, analyze=False)
+        analysis.assert_not_called()
+
+    def test_genre_rules_match_catalog_names_exactly_unless_a_family_is_named(self):
+        write_signal(self.song, 'genre', 'itunes', text='Dance')
+        rule = venueGenreFilter.objects.create(venue_id=self.venue, genre='Electronic', is_allowed=False)
+        self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'ACCEPT')
+        rule.genre = 'family:electronic'
+        rule.save()
+        self.assertIn('genre_not_allowed', evaluate_request(self.venue, self.song).reasons)
+
+    @override_settings(VIBE_MOOD_ENABLED=True)
+    def test_mood_fit_reflects_how_strongly_the_song_has_the_mood(self):
+        from core.services.vibe_similarity import model_components
+
+        vibe = VenueVibe.objects.create(venue=self.venue, moods={'chill': 1})
+        write_signal(self.song, 'mood_chill', 'clap:larger_clap_music/rhythmiq:1', number=.03, confidence=.65)
+        fit = model_components(vibe, self.song, resolve_profile(self.song))['mood']['fit']
+        self.assertAlmostEqual(fit, .03)
+
+    @override_settings(VIBE_MOOD_ENABLED=True)
+    def test_unlike_every_never_play_song_scores_well(self):
+        from core.models import SongEmbedding, VenueReferenceSong
+        from core.services.audio_model import MODEL_SOURCE
+        from core.services.vibe_similarity import model_components
+
+        never = Song.objects.create(id='itunes:9002', title='Never', artist='Artist')
+        VenueReferenceSong.objects.create(venue=self.venue, song=never, kind='never')
+        SongEmbedding.objects.create(song=never, model=MODEL_SOURCE, vector=[1] + [0] * 511)
+        SongEmbedding.objects.create(song=self.song, model=MODEL_SOURCE, vector=[0, 1] + [0] * 510)
+        vibe = VenueVibe.objects.create(venue=self.venue)
+        self.assertEqual(model_components(vibe, self.song, {})['similarity']['fit'], 1)
+
+    def test_test_a_song_scores_during_the_learning_period(self):
+        vibe = VenueVibe.objects.create(venue=self.venue, min_energy=.2, max_energy=.8,
+                                        learning_started_at=timezone.now())
+        write_signal(self.song, 'energy', ANALYZER_VERSION, number=.5)
+        self.assertEqual(evaluate_request(self.venue, self.song, vibe=vibe).reasons, ['vibe_learning_period'])
+        preview = evaluate_request(self.venue, self.song, vibe=vibe, preview=True)
+        self.assertEqual(preview.outcome, 'ACCEPT')
+        self.assertIsNotNone(preview.inputs['score'])
+
+    def test_admin_verification_keeps_the_automatic_value(self):
+        from django.contrib.admin.sites import site
+        from core.admin import SongSignalAdmin
+
+        catalog = write_signal(self.song, 'genre', 'itunes', text='Pop')
+        admin = SongSignalAdmin(SongSignal, site)
+        form = type('Form', (), {'cleaned_data': {'evidence_source': 'label check'}})()
+        catalog.value_text = 'Rock'
+        admin.save_model(None, catalog, form, change=True)
+        self.assertEqual(SongSignal.objects.get(song=self.song, name='genre', source='itunes').value_text, 'Pop')
+        manual = SongSignal.objects.get(song=self.song, name='genre', source='manual-verified:label check')
+        self.assertEqual(manual.value_text, 'Rock')
+        again = SongSignal.objects.get(song=self.song, name='genre', source='itunes')
+        again.value_text = 'Jazz'
+        admin.save_model(None, again, form, change=True)
+        manual.refresh_from_db()
+        self.assertEqual(manual.value_text, 'Jazz')
+        self.assertEqual(SongSignal.objects.filter(song=self.song, name='genre').count(), 2)
+
+
+@override_settings(VIBE_PREFETCH_IN_BACKGROUND=False)
+class VibeRecommendationTests(TestCase):
+    def setUp(self):
+        self.owner = make_user('rec_owner', roles.OWNER)
+        self.venue = Venue.objects.create(name='Recommendation venue', owner=self.owner)
+        self.vibe = VenueVibe.objects.create(venue=self.venue, min_energy=.3, max_energy=.7, autofill_count=2)
+        self.songs = [self.make_song(index, energy) for index, energy in enumerate((.5, .55, .6, .95))]
+
+    def make_song(self, index, energy):
+        from core.models import SongAnalysis
+
+        song = Song.objects.create(id=f'itunes:7{index}', title=f'Rec {index}', artist='Artist', playback_provider='itunes',
+                                   playback_id=f'7{index}', preview_url=f'https://audio-ssl.itunes.apple.com/{index}.m4a')
+        write_signal(song, 'explicit', 'itunes', number=0)
+        write_signal(song, 'energy', ANALYZER_VERSION, number=energy)
+        SongAnalysis.objects.create(song=song, status='done', analyzer_version=ANALYZER_VERSION,
+                                    analyzed_at=timezone.now())
+        return song
+
+    def queued(self):
+        return list(Queue.objects.filter(venue_id=self.venue).select_related('song_request_id')
+                    .order_by('-priority', 'position'))
+
+    def test_fill_queue_adds_fitting_songs_below_guest_requests(self):
+        from core.services.vibe_recommendations import AUTOFILL_PRIORITY, fill_queue
+
+        guest = SongRequest.objects.create(song_id=self.songs[2], venue_id=self.venue)
+        update_request_status(self.venue, guest.pk, SongRequest.APPROVED)
+        added = fill_queue(self.venue)
+        self.assertEqual(len(added), 1)
+        self.assertNotIn(self.songs[3], added)  # Its energy, 0.95, is outside 0.3-0.7.
+        entries = self.queued()
+        self.assertEqual(entries[0].song_request_id, guest)
+        self.assertTrue(entries[1].song_request_id.auto_selected)
+        self.assertEqual(entries[1].priority, AUTOFILL_PRIORITY)
+        self.assertEqual(fill_queue(self.venue), [])
+
+    def test_blocked_recent_and_disabled_songs_are_never_recommended(self):
+        from core.services.vibe_recommendations import fill_queue
+
+        VenueSongBlacklist.objects.create(venue_id=self.venue, song_id=self.songs[0])
+        SongRequest.objects.create(song_id=self.songs[1], venue_id=self.venue, status=SongRequest.PLAYED)
+        self.assertEqual(fill_queue(self.venue), [self.songs[2]])
+        self.vibe.autofill_count = 0
+        self.vibe.save()
+        Queue.objects.all().delete()
+        self.assertEqual(fill_queue(self.venue), [])
+
+    def test_player_and_dashboard_top_up_the_queue(self):
+        staff = make_user('rec_staff', roles.STAFF)
+        self.venue.staff.add(staff)
+        self.client.force_login(staff)
+        data = self.client.get(reverse('venue_player_next', args=[self.venue.slug])).json()
+        self.assertIsNotNone(data['entry'])
+        self.assertEqual(Queue.objects.filter(venue_id=self.venue).count(), 2)
+        dashboard = self.client.get(reverse('venue_staff_dashboard', args=[self.venue.slug]))
+        self.assertContains(dashboard, 'Recommended by vibe')
+
+    def test_auto_selected_songs_give_feedback_only_from_staff_and_plays(self):
+        from core.models import VibeFeedback
+        from core.services.vibe_recommendations import fill_queue
+
+        fill_queue(self.venue)
+        self.assertFalse(VibeFeedback.objects.exists())
+        entry = self.queued()[0]
+        update_request_status(self.venue, entry.song_request_id_id, SongRequest.REMOVED, staff_user=self.owner)
+        self.assertEqual(VibeFeedback.objects.get().label, -1)
+
+    def test_prefetch_searches_the_preset_and_analyses_new_songs(self):
+        from core.models import SongAnalysis
+        from core.services.catalog import CatalogTrack
+        from core.services.vibe_recommendations import prefetch
+
+        self.vibe.preset = 'club'
+        self.vibe.save()
+        track = CatalogTrack(provider='itunes', provider_track_id='8801', title='Fresh', artist='DJ',
+                             preview_url='https://audio-ssl.itunes.apple.com/fresh.m4a', explicit=False)
+
+        def analyse(song):
+            return SongAnalysis.objects.create(song=song, status='done', analyzer_version=ANALYZER_VERSION)
+
+        with patch('core.services.itunes.ITunesAdapter.search', return_value=[track]) as search, \
+                patch('core.services.vibe_recommendations.ensure_analysis', side_effect=analyse):
+            self.assertEqual(prefetch(self.venue), 1)
+        self.assertEqual(search.call_args_list[0].args[0], VenueVibe.PRESET_SEARCHES['club'][0])
+        self.assertTrue(Song.objects.filter(pk='itunes:8801').exists())
+
+    def test_saving_a_vibe_starts_prefetch_and_fills_the_queue(self):
+        self.client.force_login(self.owner)
+        with patch('core.services.vibe_recommendations.prefetch', return_value=0), \
+                self.captureOnCommitCallbacks(execute=True):
+            self.client.post(reverse('venue_vibe', args=[self.venue.slug]), {
+                'action': 'save', 'preset': 'custom', 'min_energy': '0.3', 'max_energy': '0.7',
+                'strictness': 'balanced', 'half_time_counts': 'on', 'learning_mode': 'suggest', 'autofill_count': '3',
+            })
+        self.assertEqual(VenueVibe.objects.get(venue=self.venue).autofill_count, 3)
+        self.assertEqual(Queue.objects.filter(venue_id=self.venue).count(), 3)
+
+    def test_preset_values_reach_the_dashboard_form(self):
+        self.client.force_login(self.owner)
+        page = self.client.get(reverse('venue_staff_dashboard', args=[self.venue.slug]))
+        self.assertContains(page, 'id="vibe-presets"')
+        self.assertContains(page, '"min_bpm": 90')
+        preset = self.client.post(reverse('venue_vibe', args=[self.venue.slug]), {'action': 'preset', 'preset': 'bar'})
+        self.assertContains(preset, 'value="0.45"')
+
+    def test_only_one_version_of_a_song_is_recommended(self):
+        from core.services.vibe_recommendations import fill_queue
+
+        Song.objects.filter(pk=self.songs[1].pk).update(title='Rec 0 (Remix)')
+        titles = [song.title for song in fill_queue(self.venue)]
+        self.assertEqual(len(titles), 2)
+        self.assertEqual(len({title.split(' (')[0] for title in titles}), 2)
+
+    def test_supply_running_low_triggers_a_background_refill(self):
+        from core.services import vibe_recommendations
+
+        cache.clear()
+        with patch.object(vibe_recommendations, 'start_prefetch') as start:
+            vibe_recommendations.fill_queue(self.venue)
+            Queue.objects.all().delete()
+            vibe_recommendations.fill_queue(self.venue)
+        # Only three songs fit, below the reserve, and the cooldown allows one refill.
+        self.assertEqual(start.call_count, 1)
+
+    def test_older_plays_are_reused_instead_of_going_silent(self):
+        from core.services.vibe_recommendations import fill_queue
+
+        for song in self.songs[:3]:
+            played = SongRequest.objects.create(song_id=song, venue_id=self.venue, status=SongRequest.PLAYED)
+            SongRequest.objects.filter(pk=played.pk).update(created_at=timezone.now() - timedelta(minutes=45))
+        self.assertEqual(len(fill_queue(self.venue)), 2)
+        Queue.objects.all().delete()
+        SongRequest.objects.filter(auto_selected=True).delete()
+        SongRequest.objects.filter(status=SongRequest.PLAYED).update(created_at=timezone.now() - timedelta(minutes=5))
+        self.assertEqual(fill_queue(self.venue), [])
+
+    def test_recent_requests_show_who_asked(self):
+        from core.services.vibe_recommendations import fill_queue
+
+        fill_queue(self.venue)
+        guest = SongRequest.objects.create(song_id=self.songs[3], venue_id=self.venue, status=SongRequest.REJECTED)
+        self.client.force_login(self.owner)
+        page = self.client.get(reverse('venue_staff_dashboard', args=[self.venue.slug]))
+        self.assertContains(page, '<th>From</th>', html=True)
+        self.assertContains(page, 'chip-vibe')
+        self.assertContains(page, 'Guest request')
+        self.assertEqual(guest.auto_selected, False)
+
+    def test_versions_of_a_queued_song_are_not_recommended(self):
+        from core.services.vibe_recommendations import fill_queue
+
+        guest = SongRequest.objects.create(song_id=self.songs[0], venue_id=self.venue)
+        update_request_status(self.venue, guest.pk, SongRequest.APPROVED)
+        Song.objects.filter(pk=self.songs[1].pk).update(title='Rec 0 (Live)')
+        added = fill_queue(self.venue)
+        self.assertEqual([song.pk for song in added], [self.songs[2].pk])

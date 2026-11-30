@@ -16,6 +16,7 @@ urlpatterns = [
     path("venues/<slug:venue_slug>/users/<int:user_id>/role/", views.set_user_role, name="venue_set_user_role"),
     path("venues/<slug:venue_slug>/team/add/", owner_views.add_staff, name="venue_add_staff"),
     path("venues/<slug:venue_slug>/team/<int:user_id>/remove/", owner_views.remove_staff, name="venue_remove_staff"),
+    path("venues/<slug:venue_slug>/settings/vibe/", owner_views.venue_vibe, name="venue_vibe"),
     path("venues/<slug:venue_slug>/settings/music/", owner_views.update_music_rules, name="venue_music_rules"),
     path("venues/<slug:venue_slug>/settings/genres/", owner_views.update_genre_rules, name="venue_genre_rules"),
     path("venues/<slug:venue_slug>/settings/blocked-songs/", owner_views.update_blocked_songs,

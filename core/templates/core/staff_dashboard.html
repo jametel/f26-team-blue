@@ -80,6 +80,7 @@
             <form method="post" action="{% url 'venue_update_request' current_venue.slug song_request.id %}" class="action-form review-actions">
                 {% csrf_token %}
                 <button type="submit" name="status" value="APPROVED" class="btn btn-primary btn-small">Approve</button>
+                {% include "core/vibe_reason.html" %}
                 <button type="submit" name="status" value="REJECTED" class="btn btn-danger btn-small">Reject</button>
             </form>
         </article>
@@ -111,6 +112,7 @@
                 <p>{{ song.artist }}{% if song.duration_display and not entry.is_preview %} · {{ song.duration_display }}{% endif %}</p>
                 <p class="chip-row">
                     {% if forloop.first %}<span class="chip chip-good">Up next</span>{% endif %}
+                    {% if entry.song_request_id.auto_selected %}<span class="chip chip-vibe">Recommended by vibe</span>{% else %}<span class="chip">Guest request</span>{% endif %}
                     {% if entry.priority %}<span class="chip">Priority {{ entry.priority }}</span>{% endif %}
                     {% if not entry.playable %}<span class="chip chip-warn">No playable source</span>{% endif %}
                 </p>
@@ -122,6 +124,7 @@
                     {% csrf_token %}
                     <button class="icon-btn" name="action" value="up" type="submit" aria-label="Move {{ song.title }} up" title="Move up">↑</button>
                     <button class="icon-btn" name="action" value="down" type="submit" aria-label="Move {{ song.title }} down" title="Move down">↓</button>
+                    {% include "core/vibe_reason.html" %}
                     <button class="icon-btn danger" name="action" value="remove" type="submit" aria-label="Remove {{ song.title }} from the queue" title="Remove">✕</button>
                 </form>
                 <details class="more-actions">
@@ -163,12 +166,13 @@
         {% if history %}
         <div class="table-scroll">
             <table class="requests-table">
-                <thead><tr><th>Song</th><th>Status</th><th>Decision</th><th>Requested</th></tr></thead>
+                <thead><tr><th>Song</th><th>From</th><th>Status</th><th>Decision</th><th>Requested</th></tr></thead>
                 <tbody>
                 {% for song_request in history %}
                     {% with song=song_request.song_id decision=song_request.vibe_decisions.0 %}
                     <tr>
                         <td><strong>{{ song.title }}</strong><br><span class="muted">{{ song.artist }}</span></td>
+                        <td>{% if song_request.auto_selected %}<span class="chip chip-vibe">Recommended by vibe</span>{% elif song_request.requested_by %}<span class="chip">{{ song_request.requested_by.username }}</span>{% else %}<span class="chip">Guest request</span>{% endif %}</td>
                         <td><span class="status-pill status-{{ song_request.status|lower }}">{{ song_request.get_status_display }}</span></td>
                         <td>
                             {% if decision %}
@@ -196,9 +200,40 @@
 
 <script>
 (function () {
+    // Live updates: check every few seconds and, when requests or the queue change,
+    // swap in the new counts, review list, queue and history without reloading.
+    // A section is left alone while someone is using it (focus, open menu, playing
+    // preview); the Refresh banner then offers a full reload.
     const banner = document.getElementById('dashboard-refresh');
-    const RECHECK_MS = 15000;
-    let timer = null;
+    const RECHECK_MS = 5000;
+    const LIVE_SECTIONS = ['.stat-row', '#review', '#queue', '#history'];
+
+    function busy(section) {
+        const active = document.activeElement;
+        return (active && active !== document.body && section.contains(active))
+            || section.querySelector('details.more-actions[open]')
+            || Array.from(section.querySelectorAll('audio')).some(audio => !audio.paused);
+    }
+
+    async function update() {
+        const response = await fetch(window.location.pathname, {credentials: 'same-origin'});
+        if (!response.ok) { return; }
+        const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+        let skipped = false;
+        LIVE_SECTIONS.forEach(selector => {
+            const current = document.querySelector(selector);
+            const fresh = page.querySelector(selector);
+            if (!current || !fresh) { return; }
+            if (busy(current)) { skipped = true; return; }
+            const history = current.querySelector('details.history');
+            const freshHistory = fresh.querySelector('details.history');
+            if (history && freshHistory) { freshHistory.open = history.open; }
+            current.replaceWith(fresh);
+        });
+        const freshBanner = page.getElementById('dashboard-refresh');
+        if (freshBanner && !skipped) { banner.dataset.signature = freshBanner.dataset.signature; }
+        banner.hidden = !skipped;
+    }
 
     async function check() {
         try {
@@ -206,18 +241,16 @@
             if (response.ok) {
                 const data = await response.json();
                 if (data.signature !== banner.dataset.signature) {
-                    banner.hidden = false;
-                    document.title = '(new) ' + document.title.replace(/^\(new\) /, '');
-                    return;
+                    await update();
                 }
             }
         } catch (error) {
             // Try again on the next check.
         }
-        timer = setTimeout(check, RECHECK_MS);
+        setTimeout(check, RECHECK_MS);
     }
 
-    timer = setTimeout(check, RECHECK_MS);
+    setTimeout(check, RECHECK_MS);
 })();
 </script>
 

@@ -3,12 +3,10 @@
 Each provider stores its own track reference on Song. Add a provider here to
 make its songs playable without changing the queue or the player.
 """
-from django.db import transaction
-
 from core.models import Song
 from core.services.audius import AudiusClient
-from core.services.itunes import ITunesFeatures, explicit_flag
-from core.services.song_features import get_song_features, refresh_song_features
+from core.services.catalog import save_catalog_track
+from core.services.itunes import ITunesAdapter
 
 
 def stream_url(song):
@@ -41,29 +39,5 @@ def save_audius_song(track):
     return song
 
 
-@transaction.atomic
 def save_itunes_song(track):
-    """Store an iTunes result and its genre and explicit details for the Vibe Engine."""
-    song, _ = Song.objects.update_or_create(
-        id=f'itunes:{track["id"]}',
-        defaults={
-            'title': track['title'],
-            'artist': track['artist'],
-            'genre': track['genre'],
-            'is_explicit': explicit_flag(track['explicitness']) is True,
-            'playback_provider': Song.PlaybackProvider.ITUNES,
-            'playback_id': track['id'],
-            'preview_url': track['preview_url'],
-            'artwork_url': track['artwork_url'],
-            'store_url': track['store_url'],
-            'album': track['album'],
-            'release_year': track['release_year'],
-            'duration_ms': track['duration_ms'],
-            'explicitness': track['explicitness'],
-        },
-    )
-    features = get_song_features(song)
-    # Details a person verified take precedence over catalog data.
-    if not (features and features.source.startswith('manual-verified:')):
-        refresh_song_features(song, ITunesFeatures(track))
-    return song
+    return save_catalog_track(ITunesAdapter._track(track))

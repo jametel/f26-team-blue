@@ -1302,7 +1302,7 @@ td {
 
 @media (max-width: 900px) {
     .dash-grid {
-        grid-template-columns: 1fr
+        grid-template-columns: minmax(0, 1fr)
     }
 
     .stat-row {
@@ -1311,6 +1311,15 @@ td {
 }
 
 @media (max-width: 500px) {
+    .review-card, .queue-item {
+        min-width: 0;
+    }
+
+    .review-actions, .queue-actions .action-form {
+        flex-wrap: wrap;
+        max-width: 100%;
+    }
+
     .queue-actions,
     .song-actions {
         flex-direction: row;
@@ -1323,4 +1332,37 @@ td {
     .more-actions[open] {
         justify-items: start
     }
+}
+
+/* Vibe settings: preset summary and mood checkboxes in a row */
+.vibe-preset-summary {
+    color: var(--song-icon-text);
+    font-weight: 600
+}
+
+.mood-choices {
+    border: 1px solid var(--metric-border);
+    border-radius: 12px;
+    padding: 10px 14px;
+    flex-basis: 100%
+}
+
+.mood-choices > div {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px
+}
+
+.mood-choices label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600
+}
+
+/* Songs the Vibe Engine queued itself, so staff can tell them from guest requests. */
+.chip-vibe {
+    border-color: #6b5aa8;
+    background: #2c2546;
+    color: #ddd4ff
 }
