@@ -2613,3 +2613,47 @@ class VibeRecommendationTests(TestCase):
         titles = [song.title for song in fill_queue(self.venue)]
         self.assertEqual(len(titles), 2)
         self.assertEqual(len({title.split(' (')[0] for title in titles}), 2)
+
+    def test_supply_running_low_triggers_a_background_refill(self):
+        from core.services import vibe_recommendations
+
+        cache.clear()
+        with patch.object(vibe_recommendations, 'start_prefetch') as start:
+            vibe_recommendations.fill_queue(self.venue)
+            Queue.objects.all().delete()
+            vibe_recommendations.fill_queue(self.venue)
+        # Only three songs fit, below the reserve, and the cooldown allows one refill.
+        self.assertEqual(start.call_count, 1)
+
+    def test_older_plays_are_reused_instead_of_going_silent(self):
+        from core.services.vibe_recommendations import fill_queue
+
+        for song in self.songs[:3]:
+            played = SongRequest.objects.create(song_id=song, venue_id=self.venue, status=SongRequest.PLAYED)
+            SongRequest.objects.filter(pk=played.pk).update(created_at=timezone.now() - timedelta(minutes=45))
+        self.assertEqual(len(fill_queue(self.venue)), 2)
+        Queue.objects.all().delete()
+        SongRequest.objects.filter(auto_selected=True).delete()
+        SongRequest.objects.filter(status=SongRequest.PLAYED).update(created_at=timezone.now() - timedelta(minutes=5))
+        self.assertEqual(fill_queue(self.venue), [])
+
+    def test_recent_requests_show_who_asked(self):
+        from core.services.vibe_recommendations import fill_queue
+
+        fill_queue(self.venue)
+        guest = SongRequest.objects.create(song_id=self.songs[3], venue_id=self.venue, status=SongRequest.REJECTED)
+        self.client.force_login(self.owner)
+        page = self.client.get(reverse('venue_staff_dashboard', args=[self.venue.slug]))
+        self.assertContains(page, '<th>From</th>', html=True)
+        self.assertContains(page, 'chip-vibe')
+        self.assertContains(page, 'Guest request')
+        self.assertEqual(guest.auto_selected, False)
+
+    def test_versions_of_a_queued_song_are_not_recommended(self):
+        from core.services.vibe_recommendations import fill_queue
+
+        guest = SongRequest.objects.create(song_id=self.songs[0], venue_id=self.venue)
+        update_request_status(self.venue, guest.pk, SongRequest.APPROVED)
+        Song.objects.filter(pk=self.songs[1].pk).update(title='Rec 0 (Live)')
+        added = fill_queue(self.venue)
+        self.assertEqual([song.pk for song in added], [self.songs[2].pk])

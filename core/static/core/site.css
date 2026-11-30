@@ -1359,3 +1359,10 @@ td {
     gap: 6px;
     font-weight: 600
 }
+
+/* Songs the Vibe Engine queued itself, so staff can tell them from guest requests. */
+.chip-vibe {
+    border-color: #6b5aa8;
+    background: #2c2546;
+    color: #ddd4ff
+}
