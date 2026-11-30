@@ -1,0 +1,27 @@
+{% extends "core/base.html" %}
+
+{% block content %}
+<a href="{% url 'venue_staff_dashboard' venue.slug %}#vibe">Back to venue dashboard</a>
+{% if result %}
+<section class="panel dashboard-panel">
+    <h1>{{ song.title }} · {{ song.artist }}</h1>
+    <p>Outcome: {{ result.outcome|title }}</p>
+    <p>Score: {{ result.inputs.score|floatformat:2|default:"Unavailable" }} · Coverage: {{ result.inputs.coverage|floatformat:2 }}</p>
+    <ul>
+        {% for name, part in result.inputs.components.items %}
+        <li>{{ name|title }}: {{ part.value|default_if_none:"Unknown" }} · Fit {{ part.fit|floatformat:2|default:"Unavailable" }} · Confidence {{ part.confidence|floatformat:2 }}{% if part.source %} · {{ part.source }}{% endif %}</li>
+        {% empty %}
+        <li>No audio targets set.</li>
+        {% endfor %}
+        {% for reason in reason_labels %}<li>{{ reason }}</li>{% endfor %}
+    </ul>
+    <form method="post" action="{% url 'venue_vibe' venue.slug %}" class="settings-form">
+        {% csrf_token %}
+        <input type="hidden" name="reference_id" value="{{ song.pk }}">
+        <button name="action" value="reference" class="btn btn-secondary btn-small">Add as reference</button>
+        <button name="action" value="never" class="btn btn-secondary btn-small">Mark never play</button>
+    </form>
+</section>
+{% endif %}
+{% include "core/vibe_form.html" %}
+{% endblock %}

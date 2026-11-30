@@ -5,3 +5,5 @@ python-dotenv==1.2.3
 requests==2.32.3
 qrcode[pil]==8.2
 stripe==14.4.2
+librosa==1.0.1
+av==18.0.0

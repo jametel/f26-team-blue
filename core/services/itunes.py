@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 import requests
 from django.core.cache import cache
 
-from core.services.song_features import FeatureData
+from core.services.catalog import ADAPTERS, CatalogError, CatalogTrack
 
 
 logger = logging.getLogger(__name__)
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 EXPLICITNESS_VALUES = {'explicit', 'cleaned', 'notExplicit'}
 
 
-class ITunesError(Exception):
+class ITunesError(CatalogError):
     pass
 
 
@@ -33,8 +33,13 @@ def _https_url(value, hosts):
     """Return the URL if it is HTTPS on one of the given domains, else ''."""
     if not isinstance(value, str) or len(value) > 500:
         return ''
-    parts = urlsplit(value)
-    host = parts.hostname or ''
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname or ''
+        if parts.username or parts.password or parts.port not in (None, 443):
+            return ''
+    except ValueError:
+        return ''
     if parts.scheme != 'https' or not any(host == h or host.endswith('.' + h) for h in hosts):
         return ''
     return value
@@ -97,8 +102,8 @@ class ITunesClient:
             'artist': artist.strip()[:255],
             'album': album.strip()[:255] if isinstance(album, str) else '',
             'genre': genre.strip()[:100] if isinstance(genre, str) else '',
-            'explicitness': explicitness if explicitness in EXPLICITNESS_VALUES else '',
-            'duration_ms': duration if isinstance(duration, int) and duration > 0 else None,
+            'explicitness': explicitness.strip()[:20] if isinstance(explicitness, str) else '',
+            'duration_ms': duration if type(duration) is int and 0 < duration <= 2_147_483_647 else None,
             'release_year': year if year and 1900 <= year <= 2100 else None,
             'preview_url': preview,
             # Apple serves other sizes when the size in the path changes.
@@ -116,17 +121,38 @@ def explicit_flag(explicitness):
     return None
 
 
-class ITunesFeatures:
-    """Feature provider for `refresh_song_features`, built from one search result."""
+class ITunesAdapter:
+    def search(self, query):
+        return [self._track(result) for result in ITunesClient().search_tracks(query)]
 
-    SOURCE = 'itunes'
+    def lookup(self, ids):
+        if not ids:
+            return []
+        try:
+            response = requests.get(
+                'https://itunes.apple.com/lookup',
+                params={'id': ','.join(ids), 'entity': 'song', 'country': 'US'}, timeout=2,
+            )
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict) or not isinstance(data.get('results'), list):
+                raise ValueError('Invalid iTunes lookup response')
+        except (requests.RequestException, ValueError) as exc:
+            raise ITunesError('Song lookup is temporarily unavailable') from exc
+        return [
+            self._track(result) for item in data['results']
+            if (result := ITunesClient._normalize(item)) and result['id'] in ids
+        ]
 
-    def __init__(self, track):
-        self.track = track
-
-    def fetch(self, song):
-        return FeatureData(
-            source=self.SOURCE,
-            genre=self.track['genre'] or None,
-            is_explicit=explicit_flag(self.track['explicitness']),
+    @staticmethod
+    def _track(result):
+        return CatalogTrack(
+            provider='itunes', provider_track_id=result['id'], title=result['title'],
+            artist=result['artist'], album=result['album'], release_year=result['release_year'],
+            duration_ms=result['duration_ms'], genre_raw=result['genre'],
+            explicit_raw=result['explicitness'], explicit=explicit_flag(result['explicitness']),
+            preview_url=result['preview_url'], artwork_url=result['artwork_url'], store_url=result['store_url'],
         )
+
+
+ADAPTERS['itunes'] = ITunesAdapter

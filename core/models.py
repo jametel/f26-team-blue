@@ -53,22 +53,214 @@ class Song(models.Model):
         return f"{self.title} — {self.artist}"
 
 
-class SongFeatures(models.Model):
-    song = models.OneToOneField(Song, on_delete=models.CASCADE, related_name='features')
-    genre = models.CharField(max_length=100, null=True, blank=True)
-    bpm = models.IntegerField(null=True, blank=True, validators=[MinValueValidator(1)])
-    mood = models.CharField(max_length=100, null=True, blank=True)
-    energy = models.DecimalField(max_digits=5, decimal_places=4, null=True, blank=True,
-                                 validators=[MinValueValidator(0), MaxValueValidator(1)])
-    is_explicit = models.BooleanField(null=True, blank=True)
+class SongSignal(models.Model):
+    song = models.ForeignKey(Song, on_delete=models.CASCADE, related_name='signals')
+    name = models.CharField(max_length=40)
+    value_num = models.FloatField(null=True, blank=True)
+    value_text = models.CharField(max_length=255, blank=True)
+    alternatives = models.JSONField(default=list, blank=True)
+    confidence = models.FloatField(default=1, validators=[MinValueValidator(0), MaxValueValidator(1)])
     source = models.CharField(max_length=100)
-    confidence = models.DecimalField(max_digits=5, decimal_places=4, null=True, blank=True,
-                                     validators=[MinValueValidator(0), MaxValueValidator(1)])
-    refreshed_at = models.DateTimeField(null=True, blank=True)
+    measured_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('song', 'name', 'source'), name='unique_song_signal_source'),
+            models.CheckConstraint(condition=models.Q(confidence__range=(0, 1)), name='valid_signal_confidence'),
+        ]
 
     def __str__(self):
-        return f"Features for {self.song.title}"
+        return f'{self.song} · {self.name}'
 
+
+class SongAnalysis(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Pending'
+        DONE = 'done', 'Done'
+        FAILED = 'failed', 'Failed'
+        NO_PREVIEW = 'no_preview', 'No preview'
+
+    song = models.OneToOneField(Song, on_delete=models.CASCADE, related_name='analysis')
+    status = models.CharField(max_length=12, choices=Status, default=Status.PENDING)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    last_error = models.CharField(max_length=200, blank=True)
+    analyzer_version = models.CharField(max_length=60)
+    analyzed_at = models.DateTimeField(null=True, blank=True)
+
+
+class SongEmbedding(models.Model):
+    song = models.ForeignKey(Song, on_delete=models.CASCADE)
+    model = models.CharField(max_length=64)
+    vector = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('song', 'model'), name='unique_song_embedding_model')]
+
+
+class SongMoodJob(models.Model):
+    song = models.ForeignKey(Song, on_delete=models.CASCADE)
+    model = models.CharField(max_length=64)
+    status = models.CharField(max_length=10, default='pending')
+    attempts = models.PositiveSmallIntegerField(default=0)
+    started_at = models.DateTimeField(null=True)
+    last_error = models.CharField(max_length=100, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('song', 'model'), name='unique_song_mood_job')]
+        indexes = [models.Index(fields=('model', 'status', 'id'), name='vibe_mood_jobs')]
+
+
+class VenueVibe(models.Model):
+    class Strictness(models.TextChoices):
+        RELAXED = 'relaxed', 'Relaxed'
+        BALANCED = 'balanced', 'Balanced'
+        STRICT = 'strict', 'Strict'
+
+    class Preset(models.TextChoices):
+        CUSTOM = 'custom', 'Custom'
+        CAFE = 'cafe', 'Cafe'
+        LOUNGE = 'lounge', 'Lounge'
+        BAR = 'bar', 'Bar'
+        CLUB = 'club', 'Club'
+        GYM = 'gym', 'Gym'
+
+    venue = models.OneToOneField('Venue', on_delete=models.CASCADE, related_name='vibe')
+    preset = models.CharField(max_length=12, choices=Preset, default=Preset.CUSTOM)
+    min_bpm = models.PositiveIntegerField(null=True, blank=True, validators=[MinValueValidator(30), MaxValueValidator(250)])
+    max_bpm = models.PositiveIntegerField(null=True, blank=True, validators=[MinValueValidator(30), MaxValueValidator(250)])
+    min_energy = models.FloatField(null=True, blank=True, validators=[MinValueValidator(0), MaxValueValidator(1)])
+    max_energy = models.FloatField(null=True, blank=True, validators=[MinValueValidator(0), MaxValueValidator(1)])
+    half_time_counts = models.BooleanField(default=True)
+    strictness = models.CharField(max_length=12, choices=Strictness, default=Strictness.BALANCED)
+    accept_threshold = models.FloatField(null=True, blank=True, validators=[MinValueValidator(0), MaxValueValidator(1)])
+    reject_threshold = models.FloatField(null=True, blank=True, validators=[MinValueValidator(0), MaxValueValidator(1)])
+    min_coverage = models.FloatField(null=True, blank=True, validators=[MinValueValidator(0), MaxValueValidator(1)])
+    version = models.PositiveIntegerField(default=1)
+    moods = models.JSONField(default=dict, blank=True)
+    learning_mode = models.CharField(max_length=10, choices=(
+        ('off', 'Off'), ('suggest', 'Suggest'), ('auto', 'Automatic within limits'),
+    ), default='suggest')
+    learning_started_at = models.DateTimeField(null=True, blank=True)
+    # Recommended songs kept waiting in the queue so music never stops (0 turns it off).
+    autofill_count = models.PositiveSmallIntegerField(default=2, validators=[MaxValueValidator(3)])
+
+    THRESHOLDS = {'relaxed': (.55, .25, .3), 'balanced': (.70, .40, .5), 'strict': (.80, .55, .6)}
+    PRESETS = {
+        'cafe': (65, 105, .15, .50, 'relaxed'),
+        'lounge': (85, 120, .35, .70, 'balanced'),
+        'bar': (90, 135, .45, .80, 'balanced'),
+        'club': (110, 155, .65, 1, 'strict'),
+        'gym': (110, 170, .60, 1, 'balanced'),
+    }
+    PRESET_MOODS = {
+        'cafe': {'chill': .6, 'acoustic': .5},
+        'lounge': {'chill': .6, 'romantic': .3, 'upbeat': .4},
+        'bar': {'upbeat': .6, 'party': .5},
+        'club': {'party': .8, 'upbeat': .6},
+        'gym': {'upbeat': .7, 'aggressive': .4},
+    }
+    # Catalog searches that seed recommendations for a venue with few songs of its own.
+    PRESET_SEARCHES = {
+        'cafe': ('acoustic coffeehouse', 'indie folk', 'chill acoustic'),
+        'lounge': ('lounge', 'smooth jazz', 'chill r&b'),
+        'bar': ('pop hits', 'classic rock hits', 'party anthems'),
+        'club': ('dance hits', 'house music', 'edm'),
+        'gym': ('workout', 'hip hop workout', 'edm workout'),
+        'custom': ('top hits', 'feel good hits'),
+    }
+
+    @classmethod
+    def preset_values(cls, preset):
+        min_bpm, max_bpm, min_energy, max_energy, strictness = cls.PRESETS[preset]
+        return dict(min_bpm=min_bpm, max_bpm=max_bpm, min_energy=min_energy, max_energy=max_energy,
+                    strictness=strictness, half_time_counts=True, moods=cls.PRESET_MOODS[preset])
+
+    @property
+    def thresholds(self):
+        return tuple(
+            custom if custom is not None else fallback
+            for custom, fallback in zip(
+                (self.accept_threshold, self.reject_threshold, self.min_coverage),
+                self.THRESHOLDS[self.strictness],
+            )
+        )
+
+
+class VenueReferenceSong(models.Model):
+    class Kind(models.TextChoices):
+        REFERENCE = 'reference', 'Reference'
+        NEVER = 'never', 'Never play'
+
+    venue = models.ForeignKey('Venue', on_delete=models.CASCADE, related_name='vibe_references')
+    song = models.ForeignKey(Song, on_delete=models.CASCADE)
+    kind = models.CharField(max_length=12, choices=Kind)
+    added_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('venue', 'song'), name='unique_venue_reference_song'),
+        ]
+
+
+class VibeFeedback(models.Model):
+    class Source(models.TextChoices):
+        APPROVED = 'approved', 'Staff approved'
+        REJECTED = 'rejected', 'Staff rejected'
+        PLAYED = 'played', 'Played through'
+        REMOVED = 'removed', 'Removed from queue'
+        REFERENCE = 'reference', 'Owner reference'
+        NEVER = 'never', 'Owner never play'
+        BLOCKED = 'blocked', 'Owner blocked song'
+
+    REASONS = (
+        ('energy', 'Wrong energy'), ('genre', 'Wrong genre'), ('explicit', 'Explicit'),
+        ('repetition', 'Played too often'), ('other', 'Other'),
+    )
+
+    venue = models.ForeignKey('Venue', on_delete=models.CASCADE, related_name='vibe_feedback')
+    song = models.ForeignKey(Song, on_delete=models.CASCADE)
+    request = models.ForeignKey('SongRequest', on_delete=models.SET_NULL, null=True, blank=True)
+    label = models.SmallIntegerField(choices=((-1, 'Negative'), (1, 'Positive')))
+    weight = models.FloatField()
+    source = models.CharField(max_length=16, choices=Source)
+    reason = models.CharField(max_length=16, choices=REASONS, blank=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+    score_at_time = models.FloatField(null=True)
+    vibe_version = models.PositiveIntegerField(null=True)
+    inputs = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=('venue', '-created_at'), name='vibe_feedback_by_date')]
+
+
+class VenueVibeModel(models.Model):
+    venue = models.ForeignKey('Venue', on_delete=models.CASCADE, related_name='vibe_models')
+    version = models.PositiveIntegerField()
+    kind = models.CharField(max_length=12, choices=(('centroid', 'Centroid'), ('logistic', 'Logistic')))
+    params = models.JSONField()
+    label_count = models.PositiveIntegerField()
+    metrics = models.JSONField(default=dict)
+    active = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('venue', 'version'), name='unique_venue_vibe_model_version'),
+            models.UniqueConstraint(fields=('venue',), condition=models.Q(active=True), name='one_active_vibe_model'),
+        ]
+
+
+class VenueVibeAdjustment(models.Model):
+    vibe = models.ForeignKey(VenueVibe, on_delete=models.CASCADE, related_name='adjustments')
+    before = models.JSONField()
+    after = models.JSONField()
+    automatic = models.BooleanField(default=False)
+    version = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    undone_at = models.DateTimeField(null=True, blank=True)
 class UserProfile(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, primary_key=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -143,6 +335,8 @@ class SongRequest(models.Model):
                                      null=True, blank=True, related_name="song_requests")
     session_key = models.CharField(max_length=40, blank=True, db_index=True)
     legacy_unassigned = models.BooleanField(default=False)
+    # Chosen by the Vibe Engine's recommendations rather than requested by a guest.
+    auto_selected = models.BooleanField(default=False)
     status = models.CharField(max_length=20, choices=[
         ("PENDING", "Pending"),
         ("APPROVED", "Approved"),
@@ -186,6 +380,17 @@ class SongDecision(models.Model):
         'explicit_unknown': 'Explicit content not verified',
         'genre_not_allowed': "Genre isn't allowed here",
         'genre_unknown': 'Genre not verified',
+        'learned_mismatch': 'Similar requests have been rejected at this venue',
+        'vibe_spot_check': 'Spot check for staff review',
+        'mood_mismatch': 'Mood is outside this venue’s preferences',
+        'similarity_mismatch': 'Sound differs from this venue’s reference songs',
+        'energy_unknown': 'Energy not verified',
+        'energy_above_range': "Energy is higher than this venue's range",
+        'energy_below_range': "Energy is lower than this venue's range",
+        'tempo_mismatch': "Tempo is outside this venue's preferred range",
+        'vibe_learning_period': 'Staff are tuning this venue’s vibe',
+        'vibe_borderline': "Song is close to this venue's vibe limits",
+        'vibe_low_coverage': 'Not enough reliable audio details',
         'bpm_out_of_range': "Tempo (BPM) is outside the venue's range",
         'bpm_unknown': 'Tempo (BPM) not verified',
     }

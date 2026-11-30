@@ -1,0 +1,107 @@
+<section class="panel dashboard-panel" id="vibe">
+    <h2>Vibe</h2>
+    {% if vibe_form.instance.version %}<p class="muted">Version {{ vibe_form.instance.version }}</p>{% endif %}
+    {% if learning_progress != None and learning_progress < learning_total %}
+        <p>Learning: {{ learning_progress }} of {{ learning_total }} requests sent to review.</p>
+    {% endif %}
+    <p class="muted">Pick a preset to fill in the tempo, energy, strictness and moods below, then adjust them and press Save vibe. Leave a range blank to ignore it.</p>
+    <p id="vibe-preset-summary" class="vibe-preset-summary" aria-live="polite"></p>
+    <form method="post" action="{% url 'venue_vibe' venue.slug %}" class="settings-form vibe-form" id="vibe-form">
+        {% csrf_token %}
+        {{ vibe_form.non_field_errors }}
+        {% for field in vibe_form.hidden_fields %}{{ field }}{{ field.errors }}{% endfor %}
+        {% for field in vibe_form.visible_fields %}
+            {% if field.name == "moods" %}
+                <fieldset class="mood-choices"><legend>{{ field.label }}</legend>{{ field }}{{ field.errors }}
+                    <small>{{ field.help_text }}</small>
+                </fieldset>
+            {% else %}
+                <label>{{ field.label }} {{ field }} {{ field.errors }}</label>
+            {% endif %}
+        {% endfor %}
+        <noscript><button type="submit" name="action" value="preset" formnovalidate class="btn btn-secondary btn-small">Load preset</button></noscript>
+        <button type="submit" name="action" value="save" class="btn btn-primary btn-small">Save vibe</button>
+        <label>Song title, artist or catalog ID <input type="search" name="song_id" maxlength="255"></label>
+        <button type="submit" name="action" value="test" class="btn btn-secondary btn-small">Test a song</button>
+        {% for song in matches %}
+            <div>
+                <button type="submit" name="action" value="test" class="btn btn-secondary btn-small"
+                        formaction="{% url 'venue_vibe' venue.slug %}?song={{ song.pk|urlencode }}">{{ song.title }} · {{ song.artist }}</button>
+            </div>
+        {% endfor %}
+        {% if searched and not matches %}<p>No saved songs matched. Search the venue catalog to add songs.</p>{% endif %}
+    </form>
+    {% if vibe_suggestion or can_undo_vibe %}
+    <form method="post" action="{% url 'venue_vibe' venue.slug %}" class="settings-form">
+        {% csrf_token %}
+        {% if vibe_suggestion %}
+        <p>{{ vibe_suggestion.message }}</p>
+        <button name="action" value="apply_suggestion" class="btn btn-secondary btn-small">
+            {{ vibe_suggestion.action }}
+        </button>
+        {% endif %}
+        {% if can_undo_vibe %}<button name="action" value="undo_suggestion" class="btn btn-secondary btn-small">Undo last adjustment</button>{% endif %}
+    </form>
+    {% endif %}
+    {% if vibe_references != None %}
+    <h3>Reference songs</h3>
+    <p>Test saved songs above to add three to ten examples, or mark a song as never play.</p>
+    {% for reference in vibe_references %}
+        <form method="post" action="{% url 'venue_vibe' venue.slug %}" class="settings-form">
+            {% csrf_token %}
+            <input type="hidden" name="reference_id" value="{{ reference.song_id }}">
+            <span>{{ reference.song.title }} · {{ reference.get_kind_display }}</span>
+            <button name="action" value="remove_reference" class="btn btn-secondary btn-small">Remove</button>
+        </form>
+    {% endfor %}
+    <form method="post" action="{% url 'venue_vibe' venue.slug %}" class="settings-form">
+        {% csrf_token %}
+        <button name="action" value="reference_ranges" class="btn btn-secondary btn-small">Suggest ranges from reference songs</button>
+        {% if vibe_sources %}
+        <label>Copy from another venue
+            <select name="source">
+                {% for source in vibe_sources %}<option value="{{ source.pk }}">{{ source.venue.name }}</option>{% endfor %}
+            </select>
+        </label>
+        <button name="action" value="copy" class="btn btn-secondary btn-small">Load settings</button>
+        {% endif %}
+    </form>
+    {% endif %}
+</section>
+{{ vibe_form.preset_data|json_script:"vibe-presets" }}
+<script>
+(function () {
+    const form = document.getElementById('vibe-form');
+    const presets = JSON.parse(document.getElementById('vibe-presets').textContent);
+    const summary = document.getElementById('vibe-preset-summary');
+    if (!form) { return; }
+    const select = form.elements.preset;
+    const field = name => form.elements[name];
+
+    function describe(name, values) {
+        if (!values) {
+            summary.textContent = 'Custom: set your own ranges.';
+            return;
+        }
+        const moods = Object.keys(values.moods).join(', ');
+        summary.textContent = select.options[select.selectedIndex].text + ': ' + values.min_bpm + '-' + values.max_bpm
+            + ' BPM, energy ' + values.min_energy.toFixed(2) + '-' + Number(values.max_energy).toFixed(2)
+            + ', ' + values.strictness + ' strictness' + (moods ? ', moods: ' + moods : '') + '.';
+    }
+
+    function apply(name) {
+        const values = presets[name];
+        describe(name, values);
+        if (!values) { return; }
+        ['min_bpm', 'max_bpm', 'min_energy', 'max_energy'].forEach(key => { field(key).value = values[key]; });
+        field('strictness').value = values.strictness;
+        field('half_time_counts').checked = values.half_time_counts;
+        ['accept_threshold', 'reject_threshold', 'min_coverage'].forEach(key => { field(key).value = ''; });
+        form.querySelectorAll('input[name="moods"]').forEach(box => { box.checked = box.value in values.moods; });
+        if (field('mood_weights')) { field('mood_weights').value = JSON.stringify(values.moods); }
+    }
+
+    select.addEventListener('change', () => apply(select.value));
+    describe(select.value, presets[select.value]);
+})();
+</script>
