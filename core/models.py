@@ -142,6 +142,8 @@ class VenueVibe(models.Model):
         ('off', 'Off'), ('suggest', 'Suggest'), ('auto', 'Automatic within limits'),
     ), default='suggest')
     learning_started_at = models.DateTimeField(null=True, blank=True)
+    # Recommended songs kept waiting in the queue so music never stops (0 turns it off).
+    autofill_count = models.PositiveSmallIntegerField(default=2, validators=[MaxValueValidator(3)])
 
     THRESHOLDS = {'relaxed': (.55, .25, .3), 'balanced': (.70, .40, .5), 'strict': (.80, .55, .6)}
     PRESETS = {
@@ -151,6 +153,28 @@ class VenueVibe(models.Model):
         'club': (110, 155, .65, 1, 'strict'),
         'gym': (110, 170, .60, 1, 'balanced'),
     }
+    PRESET_MOODS = {
+        'cafe': {'chill': .6, 'acoustic': .5},
+        'lounge': {'chill': .6, 'romantic': .3, 'upbeat': .4},
+        'bar': {'upbeat': .6, 'party': .5},
+        'club': {'party': .8, 'upbeat': .6},
+        'gym': {'upbeat': .7, 'aggressive': .4},
+    }
+    # Catalog searches that seed recommendations for a venue with few songs of its own.
+    PRESET_SEARCHES = {
+        'cafe': ('acoustic coffeehouse', 'indie folk', 'chill acoustic'),
+        'lounge': ('lounge', 'smooth jazz', 'chill r&b'),
+        'bar': ('pop hits', 'classic rock hits', 'party anthems'),
+        'club': ('dance hits', 'house music', 'edm'),
+        'gym': ('workout', 'hip hop workout', 'edm workout'),
+        'custom': ('top hits', 'feel good hits'),
+    }
+
+    @classmethod
+    def preset_values(cls, preset):
+        min_bpm, max_bpm, min_energy, max_energy, strictness = cls.PRESETS[preset]
+        return dict(min_bpm=min_bpm, max_bpm=max_bpm, min_energy=min_energy, max_energy=max_energy,
+                    strictness=strictness, half_time_counts=True, moods=cls.PRESET_MOODS[preset])
 
     @property
     def thresholds(self):
@@ -311,6 +335,8 @@ class SongRequest(models.Model):
                                      null=True, blank=True, related_name="song_requests")
     session_key = models.CharField(max_length=40, blank=True, db_index=True)
     legacy_unassigned = models.BooleanField(default=False)
+    # Chosen by the Vibe Engine's recommendations rather than requested by a guest.
+    auto_selected = models.BooleanField(default=False)
     status = models.CharField(max_length=20, choices=[
         ("PENDING", "Pending"),
         ("APPROVED", "Approved"),

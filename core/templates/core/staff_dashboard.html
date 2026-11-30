@@ -112,6 +112,7 @@
                 <p>{{ song.artist }}{% if song.duration_display and not entry.is_preview %} · {{ song.duration_display }}{% endif %}</p>
                 <p class="chip-row">
                     {% if forloop.first %}<span class="chip chip-good">Up next</span>{% endif %}
+                    {% if entry.song_request_id.auto_selected %}<span class="chip">Recommended by vibe</span>{% endif %}
                     {% if entry.priority %}<span class="chip">Priority {{ entry.priority }}</span>{% endif %}
                     {% if not entry.playable %}<span class="chip chip-warn">No playable source</span>{% endif %}
                 </p>
@@ -170,7 +171,7 @@
                 {% for song_request in history %}
                     {% with song=song_request.song_id decision=song_request.vibe_decisions.0 %}
                     <tr>
-                        <td><strong>{{ song.title }}</strong><br><span class="muted">{{ song.artist }}</span></td>
+                        <td><strong>{{ song.title }}</strong><br><span class="muted">{{ song.artist }}{% if song_request.auto_selected %} · Recommended by vibe{% endif %}</span></td>
                         <td><span class="status-pill status-{{ song_request.status|lower }}">{{ song_request.get_status_display }}</span></td>
                         <td>
                             {% if decision %}

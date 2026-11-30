@@ -18,6 +18,7 @@ from core.services.vibe_engine import evaluate_request
 from core.services.vibe_feedback import record_owner_feedback
 from core.services.vibe_worker import queue_mood_analysis
 from core.services.vibe_learning import apply_suggestion, suggestion_for, undo_suggestion
+from core.services.vibe_recommendations import start_prefetch
 from core.services.vibe_references import REVIEW_COUNT, learning_progress, suggest_ranges
 
 
@@ -229,15 +230,7 @@ def venue_vibe(request, venue):
         preset = request.POST.get('preset')
         if preset not in VenueVibe.PRESETS:
             return HttpResponseBadRequest('Choose a named preset.')
-        names = ('min_bpm', 'max_bpm', 'min_energy', 'max_energy', 'strictness')
-        moods = {
-            'cafe': {'chill': .6, 'acoustic': .5},
-            'lounge': {'chill': .6, 'romantic': .3, 'upbeat': .4},
-            'bar': {'upbeat': .6, 'party': .5},
-            'club': {'party': .8, 'upbeat': .6},
-            'gym': {'upbeat': .7, 'aggressive': .4},
-        }
-        initial = dict(zip(names, VenueVibe.PRESETS[preset]), preset=preset, half_time_counts=True, moods=moods[preset],
+        initial = dict(VenueVibe.preset_values(preset), preset=preset,
                        accept_threshold=None, reject_threshold=None, min_coverage=None)
         return render(request, 'core/vibe_preview.html',
                       {'venue': venue, 'vibe_form': VenueVibeForm(instance=vibe, initial=initial)})
@@ -251,6 +244,8 @@ def venue_vibe(request, venue):
                     vibe.learning_started_at = timezone.now()
                 vibe.version += 1
                 vibe.save()
+                # Find and analyse suitable songs, then queue recommendations, in the background.
+                start_prefetch(venue)
                 messages.success(request, 'Vibe settings saved.')
                 return _back_to_dashboard(venue)
         return render(request, 'core/vibe_preview.html', {'venue': venue, 'vibe_form': form}, status=400)
@@ -272,7 +267,7 @@ def venue_vibe(request, venue):
         context['searched'] = True
     else:
         context['song'] = song
-        result = evaluate_request(venue, song, vibe=form.save(commit=False))
+        result = evaluate_request(venue, song, vibe=form.save(commit=False), preview=True)
         context['result'] = result
         context['reason_labels'] = SongDecision(reasons=result.reasons).reason_labels
     return render(request, 'core/vibe_preview.html', context)

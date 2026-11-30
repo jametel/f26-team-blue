@@ -67,7 +67,33 @@ def _score(vibe, song, profile, family):
     return components, fit / covered if covered else None, covered / weight if weight else 1, model_version
 
 
-def evaluate_request(venue, song, *, vibe=None):
+FAMILY_PREFIX = 'family:'
+
+
+def _needs_analysis(song, vibe, config, profile):
+    min_bpm = vibe.min_bpm if vibe else config.min_bpm
+    max_bpm = vibe.max_bpm if vibe else config.max_bpm
+    needs_tempo = min_bpm is not None or max_bpm is not None
+    needs_energy = vibe is not None and (vibe.min_energy is not None or vibe.max_energy is not None)
+    return bool(song.preview_url and song.playback_provider == 'itunes'
+                and ((needs_tempo and 'tempo' not in profile) or (needs_energy and 'energy' not in profile)))
+
+
+def prepare_song(venue, song):
+    """Analyse a song's preview before any venue lock is taken.
+
+    Downloads take up to a few seconds; doing them here keeps other requests,
+    staff actions and the player at the venue from waiting on them.
+    """
+    config = VenueConfig.objects.filter(venue=venue).first() or VenueConfig(venue=venue)
+    vibe = VenueVibe.objects.filter(venue=venue).first()
+    if _needs_analysis(song, vibe, config, resolve_profile(song)):
+        ensure_analysis(song)
+
+
+def evaluate_request(venue, song, *, vibe=None, analyze=True, preview=False):
+    """Decide on a request. `analyze=False` never downloads (use under a venue lock);
+    `preview=True` scores without the learning period, for Test a song and recommendations."""
     config = VenueConfig.objects.filter(venue=venue).first() or VenueConfig(venue=venue)
     vibe = vibe if vibe is not None else VenueVibe.objects.filter(venue=venue).first()
     profile = resolve_profile(song)
@@ -75,10 +101,12 @@ def evaluate_request(venue, song, *, vibe=None):
     family = genre_family(genre)
     explicit = bool(profile['explicit'].value_num) if 'explicit' in profile else None
     filters = venueGenreFilter.objects.filter(venue_id=venue).values_list('genre', 'is_allowed')
+    # A rule written as "family:electronic" covers the whole family; any other rule
+    # matches the catalog genre exactly, as rules always have.
     allowed, blocked = set(), set()
     for name, is_allowed in filters:
         (allowed if is_allowed else blocked).add(name.strip().casefold())
-    song_genres = {genre.strip().casefold(), family} if genre else set()
+    song_genres = {genre.strip().casefold(), FAMILY_PREFIX + family} if genre else set()
     blacklisted = VenueSongBlacklist.objects.filter(venue_id=venue, song_id=song).exists()
     blacklisted = blacklisted or VenueReferenceSong.objects.filter(
         venue=venue, song=song, kind=VenueReferenceSong.Kind.NEVER,
@@ -100,9 +128,7 @@ def evaluate_request(venue, song, *, vibe=None):
     min_bpm = vibe.min_bpm if vibe else config.min_bpm
     max_bpm = vibe.max_bpm if vibe else config.max_bpm
     needs_tempo = min_bpm is not None or max_bpm is not None
-    needs_energy = vibe and (vibe.min_energy is not None or vibe.max_energy is not None)
-    if (not rejected and song.preview_url and song.playback_provider == 'itunes'
-            and ((needs_tempo and 'tempo' not in profile) or (needs_energy and 'energy' not in profile))):
+    if analyze and not rejected and _needs_analysis(song, vibe, config, profile):
         ensure_analysis(song)
         profile = resolve_profile(song)
     tempo = profile.get('tempo')
@@ -132,7 +158,7 @@ def evaluate_request(venue, song, *, vibe=None):
     if rejected:
         return VibeDecision(REJECT, rejected, inputs)
     progress = learning_progress(vibe) if vibe else None
-    if not unknown and progress is not None and progress < REVIEW_COUNT:
+    if not preview and not unknown and progress is not None and progress < REVIEW_COUNT:
         inputs['learning_sample'] = True
         return VibeDecision(REVIEW, ['vibe_learning_period'], inputs)
     if components:

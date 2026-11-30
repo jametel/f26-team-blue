@@ -24,7 +24,8 @@ from core.services.audius import AudiusClient, AudiusError
 from core.services.catalog import ADAPTERS, CatalogError, save_catalog_track
 from core.services.musicbrainz import MusicBrainzClient, MusicBrainzError
 from core.services.queue import move_queue_entry, set_queue_priority, update_request_status
-from core.services.vibe_engine import evaluate_request, record_decision, spot_check
+from core.services.vibe_recommendations import fill_queue
+from core.services.vibe_engine import evaluate_request, prepare_song, record_decision, spot_check
 from core.services.venue_qr import venue_public_url, venue_qr_png
 from core.services.venue import lock_venue
 from core.venue_context import current_venue
@@ -283,6 +284,8 @@ def request_song(request, song_id, venue_slug=None):
     song = get_object_or_404(Song, pk=song_id)
     if not request.session.session_key:
         request.session.create()
+    # Slow preview analysis happens here, before the venue lock below.
+    prepare_song(venue, song)
 
     with transaction.atomic():
         # Keep the limit checks and request creation under the queue's venue lock.
@@ -302,7 +305,7 @@ def request_song(request, song_id, venue_slug=None):
                 "Wait for some to be reviewed or played before adding more.",
             )
         else:
-            decision = evaluate_request(venue, song)
+            decision = evaluate_request(venue, song, analyze=False)
             if decision.inputs.get('score_decline'):
                 decision = spot_check(venue, song, decision, request.session.session_key)
             # Declined songs are saved as Rejected so the guest and staff can see what happened.
@@ -358,6 +361,7 @@ def staff_dashboard(request, venue_slug=None):
         return redirect('home')
     if not roles.can_manage_venue(request.user, venue):
         return HttpResponseForbidden("You cannot manage this venue.")
+    fill_queue(venue)
     song_requests = (
         SongRequest.objects.filter(venue_id=venue)
         .select_related("song_id", "requested_by")
@@ -538,6 +542,8 @@ def venue_player_next(request, venue_slug):
     venue, denied = _managed_venue(request, venue_slug)
     if denied:
         return denied
+    # Keep the venue's recommended songs waiting, so the music never runs out.
+    fill_queue(venue)
     # The page excludes songs that failed to play so it does not retry them in a loop.
     exclude = {int(value) for value in request.GET.get('exclude', '').split(',') if value.isdigit()}
     unplayable = []

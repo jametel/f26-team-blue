@@ -6,13 +6,13 @@ Staff and owners share one venue dashboard at `/venues/<slug>/staff/`. Both can 
 
 ## Vibe settings and preview analysis
 
-Venue owners can open **Vibe** on the staff dashboard, load a preset, adjust tempo and energy, choose strictness, and test a saved song using the settings currently in the form. **Test a song** may fill the shared profile cache. It creates no request, decision, or feedback. Saving creates a new settings version. Existing venues keep their previous BPM rule until an owner saves their Vibe settings.
+Venue owners can open **Vibe** on the staff dashboard and pick a preset; the form fills in its tempo range, energy range, strictness and moods at once and summarises them (without JavaScript, **Load preset** does the same). They can then adjust tempo and energy, choose strictness, and test a saved song using the settings currently in the form. **Test a song** may fill the shared profile cache. It creates no request, decision, or feedback. Saving creates a new settings version. Existing venues keep their previous BPM rule until an owner saves their Vibe settings.
 
-Blocked songs, disallowed explicit content, and genre rules take precedence. Genre rules can use a catalog label such as `Hip-Hop/Rap` or a family such as `hip-hop`. The score combines available components by confidence. A shortfall in reliable data follows the venue's unknown-details rule. Strictness controls the minimum coverage and the accept and decline thresholds. Settings and model versions, source confidence, score, and component values are saved with request decisions.
+Blocked songs, disallowed explicit content, and genre rules take precedence. A genre rule matches the catalog genre exactly, such as `Hip-Hop/Rap`, unless it names a whole family with the `family:` prefix, such as `family:electronic` (Electronic, Dance, House, Techno and EDM). The score combines available components by confidence. A shortfall in reliable data follows the venue's unknown-details rule. Strictness controls the minimum coverage and the accept and decline thresholds. Settings and model versions, source confidence, score, and component values are saved with request decisions.
 
-Only venues with active audio targets need request-time preview analysis. The first qualifying request waits up to five seconds. RhythmiQ keeps the derived tempo, half and double tempo candidates, energy, loudness and beat strength in PostgreSQL. Preview bytes are decoded in memory and discarded. Analysis jobs have a retry limit and an analyzer version. Each fact keeps its own source. Fresh manually verified signals have priority, and refreshing catalog facts cannot overwrite audio signals. Add verified facts one at a time in Django admin under **Song signals**.
+Only venues with active audio targets need request-time preview analysis. The first qualifying request for a song waits up to five seconds for its preview, before the venue's lock is taken, so other requests and staff actions at the venue never wait on a download. RhythmiQ keeps the derived tempo, half and double tempo candidates, energy, loudness and beat strength in PostgreSQL. Preview bytes are decoded in memory and discarded. Analysis jobs have a retry limit and an analyzer version. Each fact keeps its own source. Fresh manually verified signals have priority, and refreshing catalog facts cannot overwrite audio signals. Add verified facts one at a time in Django admin under **Song signals**.
 
-For an existing Docker installation, back up the database before upgrading and rebuild the web image. Startup migrates the database and warms the analyzer. The web image measured 1.16 GB in the development build. The optional mood worker has its own image.
+For an existing Docker installation, back up the database before upgrading and rebuild the web image. Startup migrates the database; with `VIBE_WARM_UP=1` (set in Compose) the web server warms the analyzer in its own process in the background. The web image measured 1.16 GB in the development build. The optional mood worker has its own image.
 
 ```powershell
 docker compose exec web python manage.py analyze_songs --missing
@@ -28,6 +28,16 @@ Test a song, then add it as a reference or mark it as never play. Once three ref
 Staff approvals, rejections and removals, completed preview playback, and owner reference or blocking actions collect feedback. Rejections and removals can include a reason. Suggestions require at least eight supporting songs and the owner can apply or undo an adjustment. Automatic mode can lower the acceptance threshold by at most 0.05 or widen an energy range by at most 10% in a week. A repeatable one-in-20 sample of score-based declines gives staff a chance to catch false rejections. Hard-rule declines are never sampled.
 
 Run `docker compose exec web python manage.py train_vibe_models` to fit opted-in models and apply eligible automatic adjustments. Centroids start at 30 labels and decay with a 30-day half-life. At 150 labels, a logistic model is considered when it improves calibration on held-out recent labels. Model training uses observed actions and plays.
+
+### Recommendations
+
+Each venue keeps **Recommended songs to keep queued** (0-3, default 2) songs waiting so the music never runs out. When fewer songs are queued, the Vibe Engine picks saved songs it would accept for the venue's vibe, best score first, and queues them at priority -1, so guest requests play first. It prefers reference songs, then songs the venue has played, then other analysed songs. It skips blocked and never-play songs, songs requested at the venue in the last three hours, and second versions of a song already picked. Recommendations are labelled **Recommended by vibe** on the dashboard. The queue is topped up when the dashboard or the venue player loads. Staff removals and completed plays of recommended songs feed the venue's learning like any other song; queuing them gives no feedback.
+
+Cold start: saving Vibe settings starts a background prefetch. When the venue has fewer than 12 analysed candidates, it searches iTunes with two searches for the venue's preset (for example "pop hits" and "classic rock hits" for Bar), saves the results and analyses up to six previews, then fills the queue. Run it on demand, or before a demo:
+
+```powershell
+docker compose exec web python manage.py prefetch_vibe_songs --venue <venue-slug>
+```
 
 ### Optional mood worker
 

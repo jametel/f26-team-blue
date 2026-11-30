@@ -4,20 +4,22 @@
     {% if learning_progress != None and learning_progress < learning_total %}
         <p>Learning: {{ learning_progress }} of {{ learning_total }} requests sent to review.</p>
     {% endif %}
-    <form method="post" action="{% url 'venue_vibe' venue.slug %}" class="settings-form">
+    <p class="muted">Pick a preset to fill in the tempo, energy, strictness and moods below, then adjust them and press Save vibe. Leave a range blank to ignore it.</p>
+    <p id="vibe-preset-summary" class="vibe-preset-summary" aria-live="polite"></p>
+    <form method="post" action="{% url 'venue_vibe' venue.slug %}" class="settings-form vibe-form" id="vibe-form">
         {% csrf_token %}
         {{ vibe_form.non_field_errors }}
         {% for field in vibe_form.hidden_fields %}{{ field }}{{ field.errors }}{% endfor %}
         {% for field in vibe_form.visible_fields %}
             {% if field.name == "moods" %}
-                <fieldset><legend>{{ field.label }}</legend>{{ field }}{{ field.errors }}
+                <fieldset class="mood-choices"><legend>{{ field.label }}</legend>{{ field }}{{ field.errors }}
                     <small>{{ field.help_text }}</small>
                 </fieldset>
             {% else %}
                 <label>{{ field.label }} {{ field }} {{ field.errors }}</label>
             {% endif %}
         {% endfor %}
-        <button type="submit" name="action" value="preset" formnovalidate class="btn btn-secondary btn-small">Load preset</button>
+        <noscript><button type="submit" name="action" value="preset" formnovalidate class="btn btn-secondary btn-small">Load preset</button></noscript>
         <button type="submit" name="action" value="save" class="btn btn-primary btn-small">Save vibe</button>
         <label>Song title, artist or catalog ID <input type="search" name="song_id" maxlength="255"></label>
         <button type="submit" name="action" value="test" class="btn btn-secondary btn-small">Test a song</button>
@@ -66,3 +68,40 @@
     </form>
     {% endif %}
 </section>
+{{ vibe_form.preset_data|json_script:"vibe-presets" }}
+<script>
+(function () {
+    const form = document.getElementById('vibe-form');
+    const presets = JSON.parse(document.getElementById('vibe-presets').textContent);
+    const summary = document.getElementById('vibe-preset-summary');
+    if (!form) { return; }
+    const select = form.elements.preset;
+    const field = name => form.elements[name];
+
+    function describe(name, values) {
+        if (!values) {
+            summary.textContent = 'Custom: set your own ranges.';
+            return;
+        }
+        const moods = Object.keys(values.moods).join(', ');
+        summary.textContent = select.options[select.selectedIndex].text + ': ' + values.min_bpm + '-' + values.max_bpm
+            + ' BPM, energy ' + values.min_energy.toFixed(2) + '-' + Number(values.max_energy).toFixed(2)
+            + ', ' + values.strictness + ' strictness' + (moods ? ', moods: ' + moods : '') + '.';
+    }
+
+    function apply(name) {
+        const values = presets[name];
+        describe(name, values);
+        if (!values) { return; }
+        ['min_bpm', 'max_bpm', 'min_energy', 'max_energy'].forEach(key => { field(key).value = values[key]; });
+        field('strictness').value = values.strictness;
+        field('half_time_counts').checked = values.half_time_counts;
+        ['accept_threshold', 'reject_threshold', 'min_coverage'].forEach(key => { field(key).value = ''; });
+        form.querySelectorAll('input[name="moods"]').forEach(box => { box.checked = box.value in values.moods; });
+        if (field('mood_weights')) { field('mood_weights').value = JSON.stringify(values.moods); }
+    }
+
+    select.addEventListener('change', () => apply(select.value));
+    describe(select.value, presets[select.value]);
+})();
+</script>
