@@ -1,0 +1,22 @@
+{% extends "core/base.html" %}
+{% block title %}Play song - RhythmiQ{% endblock %}
+{% block content %}
+<section class="panel">
+    <h1>Listen with Spotify</h1>
+    <p>Selected: {{ song.title }} by {{ song.artist }}</p>
+    {% if matched_title %}<p>Spotify match: {{ matched_title }} by {{ matched_artists|default:"Unknown artist" }}. Confirm this is the version you want.</p>{% endif %}
+    {% if manual_match %}<p>Loaded the track link you provided. Confirm it matches your selection.</p>{% endif %}
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    {% if track_id %}
+        <iframe title="Spotify player" src="https://open.spotify.com/embed/track/{{ track_id }}" width="100%" height="152" frameborder="0" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy"></iframe>
+        <p>Spotify controls playback. Playback availability depends on your account and browser. Playing does not update the venue queue.</p>
+    {% endif %}
+    <form method="post" class="search-form">
+        {% csrf_token %}
+        <label for="spotify-track">Spotify track link</label>
+        <input id="spotify-track" name="spotify_track" type="url" placeholder="https://open.spotify.com/track/..." required>
+        <button class="btn btn-primary" type="submit">Load track here</button>
+    </form>
+    <p><a href="{{ back_url }}">Back</a></p>
+</section>
+{% endblock %}

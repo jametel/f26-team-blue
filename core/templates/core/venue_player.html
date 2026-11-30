@@ -1,0 +1,226 @@
+{% extends "core/base.html" %}
+{% block title %}Venue player - RhythmiQ{% endblock %}
+{% block content %}
+<section class="page-heading">
+    <p class="eyebrow">Venue playback · {{ venue.name }}</p>
+    <h1>{{ venue.name }} <span class="gradient-text">player.</span></h1>
+    <p>Plays {{ venue.name }}'s approved songs in queue order. When a song ends, it is marked played and the next approved song starts. Requests sent to another venue play only in that venue's player.</p>
+    <p class="muted">The top approved song starts when you open this page. If your browser blocks automatic playback, press Start once. Keep this tab open. Leaving or reloading the page stops playback without changing any request.</p>
+    <p><a href="{% url 'venue_staff_dashboard' venue.slug %}">Back to venue dashboard</a></p>
+</section>
+
+<section class="panel" id="venue-player"
+         data-next-url="{% url 'venue_player_next' venue.slug %}"
+         data-venue-name="{{ venue.name }}"
+         data-csrf-token="{{ csrf_token }}">
+    <h2>Now playing</h2>
+    <div class="song-item now-playing">
+        <img id="now-artwork" class="song-artwork large" alt="" width="120" height="120" hidden>
+        <div class="song-info">
+            <strong id="now-title">Nothing playing</strong>
+            <p id="now-artist" class="muted">Loading the approved queue.</p>
+            <p id="now-album" class="muted" hidden></p>
+            <p id="now-preview-note" class="chip-row" hidden><span class="chip">30-second preview</span></p>
+        </div>
+    </div>
+    <audio id="player-audio" controls preload="none"></audio>
+    <p id="player-status" role="status" aria-live="polite"></p>
+    <div class="action-form">
+        <button type="button" class="btn btn-primary" id="player-start" hidden>Start</button>
+        <button type="button" class="btn btn-secondary" id="player-retry" hidden>Retry</button>
+        <button type="button" class="btn btn-secondary" id="player-skip" hidden>Skip for now</button>
+    </div>
+    <p class="muted">Skip for now plays the next song without changing this request. It stays approved in the queue.</p>
+</section>
+
+<section class="panel" id="player-attention" hidden>
+    <h2>Needs staff attention</h2>
+    <p class="muted">These approved songs have no playable source, so the player passed over them. Play them another way, then mark them played or remove them from the dashboard.</p>
+    <ul id="player-unplayable"></ul>
+</section>
+
+<script>
+(function () {
+    const root = document.getElementById('venue-player');
+    const audio = document.getElementById('player-audio');
+    const statusText = document.getElementById('player-status');
+    const startButton = document.getElementById('player-start');
+    const retryButton = document.getElementById('player-retry');
+    const skipButton = document.getElementById('player-skip');
+    const nextUrl = root.dataset.nextUrl;
+    const venueName = root.dataset.venueName;
+    const csrfToken = root.dataset.csrfToken;
+    const skipped = new Set();
+    const EMPTY_QUEUE_RECHECK_MS = 15000;
+    let current = null;
+    let recheckTimer = null;
+
+    function setStatus(message) {
+        statusText.textContent = message;
+    }
+
+    function showNowPlaying(entry) {
+        document.getElementById('now-title').textContent = entry ? entry.title : 'Nothing playing';
+        document.getElementById('now-artist').textContent = entry
+            ? entry.artist + ' · ' + entry.provider
+            : 'No playable songs are waiting in the ' + venueName + ' queue.';
+        const artwork = document.getElementById('now-artwork');
+        const album = document.getElementById('now-album');
+        artwork.hidden = !(entry && entry.artwork_url);
+        if (!artwork.hidden) {
+            artwork.src = entry.artwork_url;
+        }
+        album.hidden = !(entry && entry.album);
+        album.textContent = entry && entry.album ? entry.album : '';
+        document.getElementById('now-preview-note').hidden = !(entry && entry.is_preview);
+    }
+
+    function showUnplayable(entries) {
+        const list = document.getElementById('player-unplayable');
+        list.replaceChildren(...entries.map(function (entry) {
+            const item = document.createElement('li');
+            item.textContent = entry.title + ' by ' + entry.artist;
+            return item;
+        }));
+        document.getElementById('player-attention').hidden = entries.length === 0;
+    }
+
+    function showFailureControls(visible) {
+        retryButton.hidden = !visible;
+        skipButton.hidden = !visible || !current;
+    }
+
+    async function loadNext() {
+        clearTimeout(recheckTimer);
+        showFailureControls(false);
+        const params = new URLSearchParams();
+        if (skipped.size) {
+            params.set('exclude', Array.from(skipped).join(','));
+        }
+        let data;
+        try {
+            const response = await fetch(nextUrl + '?' + params, {credentials: 'same-origin', headers: {Accept: 'application/json'}});
+            if (!response.ok) {
+                throw new Error('Queue request failed');
+            }
+            data = await response.json();
+        } catch (error) {
+            current = null;
+            setStatus('Could not load the queue. Check the connection, then press Retry.');
+            showFailureControls(true);
+            return;
+        }
+        showUnplayable(data.unplayable);
+        current = data.entry;
+        showNowPlaying(current);
+        if (!current) {
+            startButton.hidden = true;
+            audio.removeAttribute('src');
+            audio.load();
+            setStatus('Waiting for approved songs at ' + venueName + '. The player checks again every 15 seconds.');
+            recheckTimer = setTimeout(loadNext, EMPTY_QUEUE_RECHECK_MS);
+            return;
+        }
+        audio.src = current.stream_url;
+        await playCurrent();
+    }
+
+    async function playCurrent() {
+        try {
+            await audio.play();
+        } catch (error) {
+            // Browsers may refuse sound until the visitor has clicked on the site.
+            if (error.name === 'NotAllowedError') {
+                startButton.hidden = false;
+                setStatus('The browser blocked automatic playback. Press Start to play.');
+            }
+            // Load failures are reported by the audio element's error event.
+        }
+    }
+
+    async function recordFinished(entry) {
+        try {
+            const response = await fetch(entry.finished_url, {
+                method: 'POST', credentials: 'same-origin',
+                headers: {'X-CSRFToken': csrfToken, Accept: 'application/json'},
+            });
+            // 409 means staff already removed or marked the song, so the queue is still accurate.
+            if (response.ok || response.status === 409) {
+                return true;
+            }
+        } catch (error) {
+            // Treated as not recorded below.
+        }
+        // Avoid replaying a song that finished but could not be recorded.
+        skipped.add(entry.entry_id);
+        return false;
+    }
+
+    audio.addEventListener('ended', async function () {
+        const finished = current;
+        current = null;
+        if (!finished) {
+            return;
+        }
+        const recorded = await recordFinished(finished);
+        await loadNext();
+        if (!recorded) {
+            setStatus(finished.title + ' finished, but it could not be marked played. Mark it played on the staff dashboard; it stays approved until then.');
+        }
+    });
+
+    audio.addEventListener('error', function () {
+        if (!current) {
+            return;
+        }
+        setStatus('Could not play ' + current.title + '. It stays approved in the queue. Retry, or skip it for now.');
+        showFailureControls(true);
+    });
+
+    audio.addEventListener('playing', function () {
+        if (current) {
+            startButton.hidden = true;
+            showFailureControls(false);
+            setStatus('Playing ' + current.title + '.');
+        }
+    });
+
+    audio.addEventListener('pause', function () {
+        // A failed load also pauses; keep the error message visible.
+        if (current && !audio.ended && !audio.error) {
+            setStatus('Paused. ' + current.title + ' stays approved until it plays to the end.');
+        }
+    });
+
+    startButton.addEventListener('click', function () {
+        startButton.hidden = true;
+        if (current) {
+            playCurrent();
+        } else {
+            loadNext();
+        }
+    });
+
+    retryButton.addEventListener('click', function () {
+        if (!current) {
+            loadNext();
+            return;
+        }
+        showFailureControls(false);
+        audio.load();
+        audio.play().catch(function () {});
+    });
+
+    skipButton.addEventListener('click', function () {
+        if (current) {
+            skipped.add(current.entry_id);
+            current = null;
+            audio.pause();
+        }
+        loadNext();
+    });
+
+    loadNext();
+})();
+</script>
+{% endblock %}

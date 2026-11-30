@@ -1,6 +1,6 @@
 from django.urls import path
 from django.contrib.auth import views as auth_views
-from . import views, payment_views
+from . import views, payment_views, owner_views
 
 urlpatterns = [
     path("", views.home, name="home"),
@@ -14,9 +14,21 @@ urlpatterns = [
     path("venues/<slug:venue_slug>/qr/image/", views.venue_qr_image, name="venue_qr_image"),
     path("venues/<slug:venue_slug>/requests/<int:request_id>/status/", views.update_request, name="venue_update_request"),
     path("venues/<slug:venue_slug>/users/<int:user_id>/role/", views.set_user_role, name="venue_set_user_role"),
+    path("venues/<slug:venue_slug>/team/add/", owner_views.add_staff, name="venue_add_staff"),
+    path("venues/<slug:venue_slug>/team/<int:user_id>/remove/", owner_views.remove_staff, name="venue_remove_staff"),
+    path("venues/<slug:venue_slug>/settings/music/", owner_views.update_music_rules, name="venue_music_rules"),
+    path("venues/<slug:venue_slug>/settings/genres/", owner_views.update_genre_rules, name="venue_genre_rules"),
+    path("venues/<slug:venue_slug>/settings/blocked-songs/", owner_views.update_blocked_songs,
+         name="venue_blocked_songs"),
+    path("venues/<slug:venue_slug>/queue/<int:entry_id>/playback/", views.resolve_queue_playback, name="venue_queue_playback"),
     path("venues/<slug:venue_slug>/queue/<int:entry_id>/", views.change_queue, name="venue_change_queue"),
+    path("venues/<slug:venue_slug>/dashboard/status/", views.venue_dashboard_status, name="venue_dashboard_status"),
+    path("venues/<slug:venue_slug>/player/", views.venue_player, name="venue_player"),
+    path("venues/<slug:venue_slug>/player/next/", views.venue_player_next, name="venue_player_next"),
+    path("venues/<slug:venue_slug>/player/<int:entry_id>/finished/", views.venue_player_finished, name="venue_player_finished"),
     path("venues/<slug:venue_slug>/requests/availability/", views.set_request_availability, name="venue_request_availability"),
     path("search/", views.song_search, name="song_search"),
+    path("songs/<str:song_id>/play/", views.play_song, name="play_song"),
      # Authentication
     path(
         "login/",

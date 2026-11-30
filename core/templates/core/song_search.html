@@ -9,7 +9,9 @@
     {% else %}
         <p>Search for a song and choose a venue to send a request.</p>
     {% endif %}
-    <p>Search results show song information. Audio playback is not available yet.</p>
+    {% if uses_previews %}<p class="muted">Songs come from Apple Music. You can listen to a 30-second preview here, and the venue plays the same preview when your request comes up.</p>{% endif %}
+    {% if uses_audius %}<p class="muted">Songs marked Full track stream the whole song from Audius.</p>{% endif %}
+    {% if can_search_more %}<p class="muted">Results marked Song info only come from MusicBrainz and cannot play in the venue player. You can check those with Spotify.</p>{% endif %}
 </section>
 <section class="panel">
     <form method="get" action="{% if venue %}{% url 'venue_song_search' venue.slug %}{% else %}{% url 'song_search' %}{% endif %}" class="search-form">
@@ -22,9 +24,10 @@
 </section>
 <section class="results">
     <div class="results-heading"><h2>Song search</h2></div>
+    {% if playable_search_error %}<p role="status">Playable song search is temporarily unavailable. Showing saved songs; try again in a minute.</p>{% endif %}
     {% if results %}
         {% if search_error %}<p>Music search is temporarily unavailable. Showing saved results.</p>{% endif %}
-        {% if not searched_provider %}
+        {% if can_search_more and not searched_provider %}
         <form method="get" class="action-form">
             <input type="hidden" name="q" value="{{ query }}">
             <button type="submit" name="more" value="1" class="btn btn-secondary">Search more songs</button>
@@ -32,20 +35,45 @@
         {% endif %}
         <div class="song-list">
             {% for song in results %}
-                <article class="song-item">
-                    <span class="song-icon" aria-hidden="true">♫</span>
-                    <div class="song-info">
-                        <h3>{{ song.title }}{% if song.is_explicit %} <span class="badge">E</span>{% endif %}</h3>
-                        <p>{{ song.artist }}{% if song.genre %} · {{ song.genre }}{% endif %}</p>
-                        {% if song.recording_details %}<p>{{ song.recording_details }}</p>{% endif %}
-                        {% if song.show_recording_id %}<p>{% if song.legacy_id %}Local song ID{% else %}MusicBrainz recording{% endif %}: {{ song.id }}</p>{% endif %}
-                    </div>
-                    {% if venue and venue.requests_enabled and song.id %}
-                        <form method="post" action="{% url 'venue_request_song' venue.slug song.id %}" class="action-form">
-                            {% csrf_token %}
-                            <button type="submit" class="btn btn-primary btn-small">Request song</button>
-                        </form>
+                <article class="song-item song-result">
+                    {% if song.artwork_url %}
+                        <img class="song-artwork" src="{{ song.artwork_url }}" alt="" loading="lazy" width="64" height="64">
+                    {% else %}
+                        <span class="song-icon" aria-hidden="true">♫</span>
                     {% endif %}
+                    <div class="song-info">
+                        <h3>{{ song.title }}</h3>
+                        <p>{{ song.artist }}{% if song.genre %} · {{ song.genre }}{% endif %}</p>
+                        {% if song.details %}<p class="muted">{{ song.details }}</p>{% endif %}
+                        <p class="chip-row">
+                            {% if song.is_preview %}<span class="chip chip-good">30-sec preview</span>
+                            {% elif song.stream_url %}<span class="chip chip-good">Full track</span>
+                            {% else %}<span class="chip">Song info only</span>{% endif %}
+                            {% if song.is_explicit %}<span class="chip chip-warn">Explicit</span>
+                            {% elif song.explicitness_label %}<span class="chip">{{ song.explicitness_label }}</span>{% endif %}
+                        </p>
+                        {% if song.recording_details %}<p>{{ song.recording_details }}</p>{% endif %}
+                        {% if song.show_recording_id %}<p class="muted">{{ song.id_label }}: {{ song.id }}</p>{% endif %}
+                        {% if song.stream_url %}
+                            <audio controls preload="none" src="{{ song.stream_url }}" aria-label="Listen to {{ song.title }}"></audio>
+                        {% else %}
+                            <p>Song information only. The venue player cannot play this result.</p>
+                        {% endif %}
+                    </div>
+                    <div class="song-actions">
+                        {% if not song.stream_url %}
+                        <form method="post" action="{% url 'play_song' song.id %}" class="action-form">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-secondary btn-small">Play here</button>
+                        </form>
+                        {% endif %}
+                        {% if venue and venue.requests_enabled and song.id %}
+                            <form method="post" action="{% url 'venue_request_song' venue.slug song.id %}" class="action-form">
+                                {% csrf_token %}
+                                <button type="submit" class="btn btn-primary btn-small">Request song</button>
+                            </form>
+                        {% endif %}
+                    </div>
                 </article>
             {% endfor %}
         </div>

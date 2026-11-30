@@ -22,7 +22,7 @@ The web service applies database migrations when it starts. Back up an existing 
 - [Venue QR codes](docs/venue-qr-codes.md): public address configuration and phone testing.
 - [Backend workflow](docs/backend-workflow.md): venue settings, Vibe Engine, queue, and tests.
 
-Music playback and payment processing are not implemented.
+Song search uses the iTunes Search API by default, and the venue player plays 30-second previews of approved songs in queue order. See the [backend workflow](docs/backend-workflow.md) for search providers and playback limits. Stripe payments run in test mode only.
 
 ## Team
 

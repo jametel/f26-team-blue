@@ -7,7 +7,13 @@ from django.contrib.auth.models import User
 from django.utils.text import slugify
 
 class Song(models.Model):
-    id = models.CharField(primary_key=True, max_length=36)  # MusicBrainz recording ID
+    class PlaybackProvider(models.TextChoices):
+        NONE = "", "No playable source"
+        AUDIUS = "audius", "Audius"
+        ITUNES = "itunes", "iTunes preview"
+
+    # MusicBrainz recording ID, legacy numeric ID, or a provider-prefixed ID such as "audius:abc12".
+    id = models.CharField(primary_key=True, max_length=36)
     title = models.CharField(max_length=255)
     artist = models.CharField(max_length=255)
     genre = models.CharField(max_length=100, blank=True, default="")
@@ -15,6 +21,33 @@ class Song(models.Model):
     vibe_characteristics = models.CharField(max_length=255, blank=True, default="")
     recording_details = models.CharField(max_length=255, blank=True, default="")
     is_explicit = models.BooleanField(default=False)
+    playback_provider = models.CharField(max_length=20, choices=PlaybackProvider.choices, blank=True, default="")
+    playback_id = models.CharField(max_length=64, blank=True, default="")
+    # Details from the provider's catalog, used for display and playback. Blank when unknown.
+    preview_url = models.URLField(max_length=500, blank=True, default="")
+    artwork_url = models.URLField(max_length=500, blank=True, default="")
+    store_url = models.URLField(max_length=500, blank=True, default="")
+    album = models.CharField(max_length=255, blank=True, default="")
+    release_year = models.PositiveSmallIntegerField(null=True, blank=True)
+    duration_ms = models.PositiveIntegerField(null=True, blank=True)
+    # The catalog's own label, e.g. "explicit", "cleaned" or "notExplicit" for iTunes.
+    explicitness = models.CharField(max_length=20, blank=True, default="")
+
+    @property
+    def duration_display(self):
+        if not self.duration_ms:
+            return ""
+        seconds = round(self.duration_ms / 1000)
+        return f"{seconds // 60}:{seconds % 60:02d}"
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(playback_provider="", playback_id="")
+                | (~models.Q(playback_provider="") & ~models.Q(playback_id="")),
+                name="song_playback_source_complete",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.title} — {self.artist}"
@@ -145,6 +178,22 @@ class SongDecision(models.Model):
     reasons = models.JSONField(default=list)
     inputs = models.JSONField(default=dict)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    # Reason codes are stored for auditing; people see these descriptions.
+    REASON_LABELS = {
+        'song_blacklisted': 'Blocked by the venue',
+        'explicit_content': "Explicit songs aren't allowed here",
+        'explicit_unknown': 'Explicit content not verified',
+        'genre_not_allowed': "Genre isn't allowed here",
+        'genre_unknown': 'Genre not verified',
+        'bpm_out_of_range': "Tempo (BPM) is outside the venue's range",
+        'bpm_unknown': 'Tempo (BPM) not verified',
+    }
+
+    @property
+    def reason_labels(self):
+        codes = self.reasons if isinstance(self.reasons, list) else []
+        return [self.REASON_LABELS.get(code, str(code).replace('_', ' ').capitalize()) for code in codes]
 
     def __str__(self):
         return f"{self.song.title}: {self.get_outcome_display()}"

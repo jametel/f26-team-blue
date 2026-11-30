@@ -1,8 +1,10 @@
 from functools import wraps
-from django.shortcuts import redirect
+from django.shortcuts import get_object_or_404, redirect
 from django.http import HttpResponseForbidden
+from django.views.decorators.http import require_POST
 
-from core.roles import get_role
+from core.models import Venue
+from core.roles import OWNER, can_own_venue, get_role
 
 
 def role_required(allowed_roles):
@@ -37,6 +39,23 @@ def role_required(allowed_roles):
         return wrapper
 
     return decorator
+
+
+def venue_owner_action(view_function):
+    """
+    Restrict a venue POST action to that venue's owner or a superuser.
+
+    The wrapped view receives the Venue in place of its slug.
+    """
+
+    @wraps(view_function)
+    def wrapper(request, venue_slug, *args, **kwargs):
+        venue = get_object_or_404(Venue, slug=venue_slug)
+        if not can_own_venue(request.user, venue):
+            return HttpResponseForbidden("You do not own this venue.")
+        return view_function(request, venue, *args, **kwargs)
+
+    return role_required([OWNER])(require_POST(wrapper))
 
 
 def redirect_login_url():

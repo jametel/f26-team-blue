@@ -31,6 +31,14 @@ DEBUG = True
 
 ALLOWED_HOSTS = [host.strip() for host in os.getenv('ALLOWED_HOSTS', '').split(',') if host.strip()]
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "")
+# Manually verified metadata older than this falls back to the unknown-song policy.
+SONG_FEATURE_MAX_AGE_DAYS = 90
+# Catalog sources whose song details the Vibe Engine uses without manual verification.
+# iTunes supplies genre and the explicit label of the clean edit it plays; it has no BPM.
+TRUSTED_FEATURE_SOURCES = ("itunes",)
+# Song search providers in result order: "itunes" (30-second previews), "audius" (full
+# independent tracks) and "musicbrainz" (song information only, no audio).
+SEARCH_PROVIDERS = [p.strip() for p in os.getenv("SEARCH_PROVIDERS", "itunes").split(",") if p.strip()]
 
 
 # Application definition

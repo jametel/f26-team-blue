@@ -1,152 +1,224 @@
-
 {% extends "core/base.html" %}
 
-{% block title %}Staff Dashboard - RhythmiQ{% endblock %}
+{% block title %}{{ current_venue.name }} dashboard - RhythmiQ{% endblock %}
 
 {% block content %}
 
-<section class="page-heading">
-    <p class="eyebrow">Venue management</p>
+<section class="page-heading dash-header">
+    <p class="eyebrow">{% if is_venue_owner %}Owner view{% else %}Staff view{% endif %} · Venue Dashboard</p>
+    <h1>{{ current_venue.name }}<span class="gradient-text">.</span></h1>
+    <p>Review requests, keep the queue in order, and play it from the venue player.</p>
 
-    <h1>Staff <span class="gradient-text">Dashboard.</span></h1>
+    <div class="dash-actions">
+        <a class="btn btn-primary" href="{% url 'venue_player' current_venue.slug %}">Open venue player</a>
+        <a class="btn btn-secondary" href="{% url 'venue_qr' current_venue.slug %}">View venue QR code</a>
+        <form method="post" action="{% url 'venue_request_availability' current_venue.slug %}" class="availability-form">
+            {% csrf_token %}
+            {% if current_venue.requests_enabled %}
+                <span class="chip chip-good">Taking requests</span>
+                <button class="btn btn-secondary btn-small" name="enabled" value="false" type="submit">Pause new requests</button>
+            {% else %}
+                <span class="chip chip-warn">Requests paused</span>
+                <button class="btn btn-primary btn-small" name="enabled" value="true" type="submit">Resume new requests</button>
+            {% endif %}
+        </form>
+    </div>
 
-    <p>Review incoming song requests and manage the music queue.</p>
-    <p><a href="{% url 'venue_qr' current_venue.slug %}">View venue QR code</a></p>
+    {% if managed_venues|length > 1 %}
+    <nav class="venue-switcher" aria-label="Your venues">
+        <span class="muted">Your venues:</span>
+        {% for venue in managed_venues %}
+            {% if venue.pk == current_venue.pk %}
+                <span class="status-pill" aria-current="page">{{ venue.name }}</span>
+            {% else %}
+                <a class="btn btn-secondary btn-small" href="{% url 'venue_staff_dashboard' venue.slug %}">{{ venue.name }}</a>
+            {% endif %}
+        {% endfor %}
+    </nav>
+    {% endif %}
 </section>
 
-{% include 'core/request_availability.html' %}
+<div class="refresh-banner" id="dashboard-refresh" role="status" hidden
+     data-status-url="{% url 'venue_dashboard_status' current_venue.slug %}"
+     data-signature="{{ signature }}">
+    <span>New requests or queue changes are waiting.</span>
+    <a class="btn btn-primary btn-small" href="{{ request.get_full_path }}">Refresh</a>
+</div>
 
-<section class="panel dashboard-panel">
+<section class="stat-row" aria-label="Request summary">
+    <a class="stat-card{% if counts.PENDING %} stat-attention{% endif %}" href="#review">
+        <strong>{{ counts.PENDING }}</strong><span>Need review</span>
+    </a>
+    <a class="stat-card" href="#queue"><strong>{{ queue|length }}</strong><span>In the queue</span></a>
+    <a class="stat-card" href="#history"><strong>{{ counts.PLAYED }}</strong><span>Played</span></a>
+    <a class="stat-card" href="#history"><strong>{{ counts.REJECTED }}</strong><span>Rejected</span></a>
+</section>
 
+<div class="dash-grid">
+
+<section class="panel dashboard-panel" id="review">
     <div class="panel-heading">
         <div>
-            <h2>Song Requests</h2>
-            <p class="muted">Manage requests from your customers.</p>
+            <h2>Needs review</h2>
+            <p class="muted">Oldest first. Songs that met every music rule skip this list and go straight to the queue.</p>
         </div>
     </div>
-
-    {% if song_requests %}
-
-    <div class="table-scroll">
-        <table>
-            <thead>
-                <tr>
-                    <th>Song</th>
-                    <th>Artist</th>
-                    <th>Requested At</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                </tr>
-            </thead>
-
-            <tbody>
-                {% for song_request in song_requests %}
-                <tr>
-                    <td class="bold-cell">
-                        {{ song_request.song_id.title }}
-                    </td>
-
-                    <td>{{ song_request.song_id.artist }}</td>
-
-                    <td>
-                        {{ song_request.created_at|date:"M d, Y H:i" }}
-                    </td>
-
-                    <td>
-                        <span class="status-pill">
-                            {{ song_request.get_status_display }}
-                        </span>
-                        {% with decision=song_request.vibe_decisions.0 %}
-                            {% if decision %}
-                                <p>{{ decision.get_outcome_display }}</p>
-                                {% if decision.reasons %}<p>Reasons: {{ decision.reasons|join:", " }}</p>{% endif %}
-                            {% endif %}
-                        {% endwith %}
-                    </td>
-
-                    <td>
-                        {% if song_request.status == "PENDING" %}
-
-                        <form method="post"
-                              action="{% url 'venue_update_request' current_venue.slug song_request.id %}"
-                              class="action-form">
-                            {% csrf_token %}
-
-                            <button type="submit"
-                                    name="status"
-                                    value="APPROVED"
-                                    class="btn btn-primary btn-small">
-                                Approve
-                            </button>
-
-                            <button type="submit"
-                                    name="status"
-                                    value="REJECTED"
-                                    class="btn btn-danger btn-small">
-                                Reject
-                            </button>
-                        </form>
-
-                        {% elif song_request.status == "APPROVED" %}
-
-                        <form method="post"
-                              action="{% url 'venue_update_request' current_venue.slug song_request.id %}">
-                            {% csrf_token %}
-
-                            <button type="submit"
-                                    name="status"
-                                    value="PLAYED"
-                                    class="btn btn-primary btn-small">
-                                Mark played
-                            </button>
-                        </form>
-
-                        {% else %}
-                        <span class="muted">No actions available</span>
-                        {% endif %}
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-
-    {% else %}
-
-    <div class="empty-state">
-        <div class="empty-icon">♫</div>
-        <h3>No requests yet</h3>
-        <p>New song requests will appear here.</p>
-    </div>
-
-    {% endif %}
-
-</section>
-
-<section class="panel dashboard-panel">
-    <h2>Approved queue</h2>
-    <p>Higher priority plays first. Move entries within the same priority.</p>
-    {% for entry in queue %}
-        <div class="song-item">
+    {% for song_request in needs_review %}
+        {% with song=song_request.song_id decision=song_request.vibe_decisions.0 %}
+        <article class="song-item review-card">
+            {% if song.artwork_url %}<img class="song-artwork" src="{{ song.artwork_url }}" alt="" loading="lazy" width="64" height="64">{% else %}<span class="song-icon" aria-hidden="true">♫</span>{% endif %}
             <div class="song-info">
-                <strong>{{ entry.song_request_id.song_id.title }}</strong>
-                <p>{{ entry.song_request_id.song_id.artist }} | Priority {{ entry.priority }}</p>
+                <strong>{{ song.title }}</strong>
+                <p>{{ song.artist }}{% if song.genre %} · {{ song.genre }}{% endif %}</p>
+                <p class="muted">Requested {{ song_request.created_at|timesince }} ago{% if song_request.requested_by %} by {{ song_request.requested_by.username }}{% else %} by a guest{% endif %}</p>
+                {% if decision %}
+                    <p class="muted">{{ decision.get_outcome_display }}</p>
+                    {% if decision.reasons %}<p class="why">Why: {{ decision.reason_labels|join:"; " }}</p>{% endif %}
+                {% endif %}
+                {% if song.preview_url %}<audio controls preload="none" src="{{ song.preview_url }}" aria-label="Preview {{ song.title }}"></audio>{% endif %}
             </div>
-            <form method="post" action="{% url 'venue_change_queue' current_venue.slug entry.id %}" class="action-form">
+            <form method="post" action="{% url 'venue_update_request' current_venue.slug song_request.id %}" class="action-form review-actions">
                 {% csrf_token %}
-                <button name="action" value="up" type="submit">Move up</button>
-                <button name="action" value="down" type="submit">Move down</button>
-                <button name="action" value="remove" type="submit">Remove</button>
+                <button type="submit" name="status" value="APPROVED" class="btn btn-primary btn-small">Approve</button>
+                <button type="submit" name="status" value="REJECTED" class="btn btn-danger btn-small">Reject</button>
             </form>
-            <form method="post" action="{% url 'venue_change_queue' current_venue.slug entry.id %}" class="action-form">
-                {% csrf_token %}
-                <label>Priority <input type="number" name="priority" value="{{ entry.priority }}" min="-10" max="10"></label>
-                <button name="action" value="priority" type="submit">Set priority</button>
-            </form>
-        </div>
+        </article>
+        {% endwith %}
     {% empty %}
-        <p>No approved songs in the queue.</p>
+        <div class="empty-state compact">
+            <h3>All caught up</h3>
+            <p>New requests that need a decision appear here.</p>
+        </div>
     {% endfor %}
 </section>
+
+<section class="panel dashboard-panel" id="queue">
+    <div class="panel-heading">
+        <div>
+            <h2>Approved queue</h2>
+            <p class="muted">Plays top to bottom. Higher priority plays first; move songs within the same priority.</p>
+        </div>
+    </div>
+    {% if queue %}
+    <ol class="queue-list">
+        {% for entry in queue %}
+        {% with song=entry.song_request_id.song_id %}
+        <li class="song-item queue-item{% if forloop.first %} is-next{% endif %}">
+            <span class="queue-pos" aria-hidden="true">{{ forloop.counter }}</span>
+            {% if song.artwork_url %}<img class="song-artwork small" src="{{ song.artwork_url }}" alt="" loading="lazy" width="48" height="48">{% endif %}
+            <div class="song-info">
+                <strong>{{ song.title }}</strong>
+                <p>{{ song.artist }}{% if song.duration_display and not entry.is_preview %} · {{ song.duration_display }}{% endif %}</p>
+                <p class="chip-row">
+                    {% if forloop.first %}<span class="chip chip-good">Up next</span>{% endif %}
+                    {% if entry.priority %}<span class="chip">Priority {{ entry.priority }}</span>{% endif %}
+                    {% if not entry.playable %}<span class="chip chip-warn">No playable source</span>{% endif %}
+                </p>
+                {% if entry.playable %}<p class="muted">Plays in the venue player ({{ song.get_playback_provider_display }})</p>
+                {% else %}<p class="muted">The venue player will pass over this song. Play it another way, then mark it played.</p>{% endif %}
+            </div>
+            <div class="queue-actions">
+                <form method="post" action="{% url 'venue_change_queue' current_venue.slug entry.id %}" class="action-form">
+                    {% csrf_token %}
+                    <button class="icon-btn" name="action" value="up" type="submit" aria-label="Move {{ song.title }} up" title="Move up">↑</button>
+                    <button class="icon-btn" name="action" value="down" type="submit" aria-label="Move {{ song.title }} down" title="Move down">↓</button>
+                    <button class="icon-btn danger" name="action" value="remove" type="submit" aria-label="Remove {{ song.title }} from the queue" title="Remove">✕</button>
+                </form>
+                <details class="more-actions">
+                    <summary>More</summary>
+                    <form method="post" action="{% url 'venue_change_queue' current_venue.slug entry.id %}" class="action-form">
+                        {% csrf_token %}
+                        <label>Priority <input type="number" name="priority" value="{{ entry.priority }}" min="-10" max="10"></label>
+                        <button class="btn btn-secondary btn-small" name="action" value="priority" type="submit">Set priority</button>
+                    </form>
+                    <form method="post" action="{% url 'venue_update_request' current_venue.slug entry.song_request_id.id %}" class="action-form">
+                        {% csrf_token %}
+                        <button class="btn btn-secondary btn-small" name="status" value="PLAYED" type="submit">Mark played</button>
+                    </form>
+                    {% if not entry.playable %}
+                    <form method="post" action="{% url 'venue_queue_playback' current_venue.slug entry.id %}" class="action-form">
+                        {% csrf_token %}
+                        <button class="btn btn-secondary btn-small" type="submit">Play here</button>
+                    </form>
+                    {% endif %}
+                </details>
+            </div>
+        </li>
+        {% endwith %}
+        {% endfor %}
+    </ol>
+    {% else %}
+        <div class="empty-state compact">
+            <h3>The queue is empty</h3>
+            <p>Approved and accepted songs line up here for the venue player.</p>
+        </div>
+    {% endif %}
+</section>
+
+</div>
+
+<section class="panel dashboard-panel" id="history">
+    <details class="history" open>
+        <summary><h2>Recent requests</h2><span class="muted">The {{ history_shown }} most recent handled requests</span></summary>
+        {% if history %}
+        <div class="table-scroll">
+            <table class="requests-table">
+                <thead><tr><th>Song</th><th>Status</th><th>Decision</th><th>Requested</th></tr></thead>
+                <tbody>
+                {% for song_request in history %}
+                    {% with song=song_request.song_id decision=song_request.vibe_decisions.0 %}
+                    <tr>
+                        <td><strong>{{ song.title }}</strong><br><span class="muted">{{ song.artist }}</span></td>
+                        <td><span class="status-pill status-{{ song_request.status|lower }}">{{ song_request.get_status_display }}</span></td>
+                        <td>
+                            {% if decision %}
+                                {{ decision.get_outcome_display }}{% if decision.outcome == "ACCEPT" %}: added to the queue automatically{% elif decision.outcome == "REJECT" %}: declined automatically by music rules{% endif %}
+                                {% if decision.reasons %}<br><span class="why">Why: {{ decision.reason_labels|join:"; " }}</span>{% endif %}
+                            {% else %}<span class="muted">No rule decision recorded</span>{% endif %}
+                        </td>
+                        <td>{{ song_request.created_at|timesince }} ago</td>
+                    </tr>
+                    {% endwith %}
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+            <p class="muted">Handled requests appear here.</p>
+        {% endif %}
+    </details>
+</section>
+
+{% if is_venue_owner %}
+    <h2 class="section-divider">Venue settings <span class="badge">Owner only</span></h2>
+    {% include 'core/owner_settings.html' %}
+{% endif %}
+
+<script>
+(function () {
+    const banner = document.getElementById('dashboard-refresh');
+    const RECHECK_MS = 15000;
+    let timer = null;
+
+    async function check() {
+        try {
+            const response = await fetch(banner.dataset.statusUrl, {credentials: 'same-origin', headers: {Accept: 'application/json'}});
+            if (response.ok) {
+                const data = await response.json();
+                if (data.signature !== banner.dataset.signature) {
+                    banner.hidden = false;
+                    document.title = '(new) ' + document.title.replace(/^\(new\) /, '');
+                    return;
+                }
+            }
+        } catch (error) {
+            // Try again on the next check.
+        }
+        timer = setTimeout(check, RECHECK_MS);
+    }
+
+    timer = setTimeout(check, RECHECK_MS);
+})();
+</script>
 
 {% endblock %}
