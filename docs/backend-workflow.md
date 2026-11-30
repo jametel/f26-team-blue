@@ -31,9 +31,9 @@ Run `docker compose exec web python manage.py train_vibe_models` to fit opted-in
 
 ### Recommendations
 
-Each venue keeps **Recommended songs to keep queued** (0-3, default 2) songs waiting so the music never runs out. When fewer songs are queued, the Vibe Engine picks saved songs it would accept for the venue's vibe, best score first, and queues them at priority -1, so guest requests play first. It prefers reference songs, then songs the venue has played, then other analysed songs. It skips blocked and never-play songs, songs requested at the venue in the last three hours, and second versions of a song already picked. Recommendations are labelled **Recommended by vibe** on the dashboard. The queue is topped up when the dashboard or the venue player loads. Staff removals and completed plays of recommended songs feed the venue's learning like any other song; queuing them gives no feedback.
+Each venue keeps **Recommended songs to keep queued** (0-3, default 2) songs waiting so the music never runs out. When fewer songs are queued, the Vibe Engine picks saved songs it would accept for the venue's vibe, best score first, and queues them at priority -1, so guest requests play first. It prefers reference songs, then songs the venue has played, then other analysed songs. It skips blocked and never-play songs and anything queued, waiting for review, or requested at the venue in the last three hours, including other versions of those songs ("Levitating" and "Levitating (Live)" count as one). If that leaves too few songs, it reuses songs last played more than 20 minutes ago rather than let the music stop. Recommendations are labelled **Recommended by vibe** on the dashboard. The queue is topped up when the dashboard or the venue player loads. Staff removals and completed plays of recommended songs feed the venue's learning like any other song; queuing them gives no feedback.
 
-Cold start: saving Vibe settings starts a background prefetch. When the venue has fewer than 12 analysed candidates, it searches iTunes with two searches for the venue's preset (for example "pop hits" and "classic rock hits" for Bar), saves the results and analyses up to six previews, then fills the queue. Run it on demand, or before a demo:
+Refills: whenever fewer than 12 suitable songs remain in reserve, the venue gets a background refill (at most once every two minutes) that rotates through the preset's searches and analyses up to eight more previews. Cold start: saving Vibe settings starts the same prefetch. When the venue has fewer than 12 analysed candidates, it searches iTunes with two searches for the venue's preset (for example "pop hits" and "classic rock hits" for Bar), saves the results and analyses up to six previews, then fills the queue. Run it on demand, or before a demo:
 
 ```powershell
 docker compose exec web python manage.py prefetch_vibe_songs --venue <venue-slug>
@@ -110,7 +110,7 @@ The venue dashboard shows, from top to bottom:
 - Recent requests: the 25 most recent handled requests with their status and rule decision;
 - Venue settings, for the venue's owner only.
 
-An open dashboard checks every 15 seconds and shows a Refresh banner when requests or the queue change. It does not reload by itself, so forms in progress are kept.
+An open dashboard checks every 5 seconds and, when requests or the queue change, updates its counts, review list, queue and recent requests in place, without a reload. A section someone is using (a focused field, an open More menu, a playing preview) is left alone, and a Refresh banner offers a full reload instead. Recent requests show who asked: a username, Guest request, or Recommended by vibe.
 
 ## Venue player (Audius)
 
