@@ -2,7 +2,7 @@ services:
   web:
     build: .
     command: >
-      sh -c "python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
+      sh -c "python manage.py migrate && python manage.py analyze_songs --warm-up && exec python manage.py runserver 0.0.0.0:8000"
 
     # WEB_PORT is read from .env (git-ignored, per-machine). Defaults to 8000
     # so the standard port works for everyone; set WEB_PORT in your local .env
@@ -21,6 +21,25 @@ services:
     depends_on:
       - db
 
+  worker:
+    profiles: ["mood"]
+    build:
+      context: .
+      dockerfile: Dockerfile.mood
+    command: sh -c "python manage.py migrate --check && exec python manage.py vibe_worker"
+    env_file:
+      - .env
+    environment:
+      DB_HOST: db
+      VIBE_MOOD_ENABLED: "1"
+      HF_HOME: /model-cache
+    volumes:
+      - .:/app
+      - vibe_model_cache:/model-cache
+    depends_on:
+      - db
+    restart: on-failure
+
   db:
     image: postgres:18.6
     environment:
@@ -32,3 +51,4 @@ services:
 
 volumes:
   postgres_data:
+  vibe_model_cache:

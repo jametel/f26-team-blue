@@ -17,14 +17,14 @@ import requests
 
 from core import roles
 from core.decorators import role_required
-from core.models import Queue, Song, SongDecision, SongRequest, UserProfile, Venue
+from core.models import Queue, Song, SongDecision, SongRequest, UserProfile, Venue, VibeFeedback
 from core.owner_views import owner_context
 from core.services import playback
 from core.services.audius import AudiusClient, AudiusError
-from core.services.itunes import ITunesClient, ITunesError
+from core.services.catalog import ADAPTERS, CatalogError, save_catalog_track
 from core.services.musicbrainz import MusicBrainzClient, MusicBrainzError
 from core.services.queue import move_queue_entry, set_queue_priority, update_request_status
-from core.services.vibe_engine import evaluate_request, record_decision
+from core.services.vibe_engine import evaluate_request, record_decision, spot_check
 from core.services.venue_qr import venue_public_url, venue_qr_png
 from core.services.venue import lock_venue
 from core.venue_context import current_venue
@@ -97,7 +97,7 @@ def _song_to_result(song):
 
 def _provider_scope(providers):
     """Saved songs from search providers that are switched off stay out of results."""
-    playable = [p for p in providers if p in (Song.PlaybackProvider.ITUNES, Song.PlaybackProvider.AUDIUS)]
+    playable = [p for p in providers if p in ADAPTERS or p == Song.PlaybackProvider.AUDIUS]
     scope = Q(playback_provider__in=playable)
     if "musicbrainz" in providers:
         scope |= Q(playback_provider="")
@@ -118,19 +118,19 @@ def song_search(request, venue_slug=None):
             matches = matches.filter(Q(title__icontains=term) | Q(artist__icontains=term))
         local = list(matches.order_by("-id")[:10])
         # Playable providers are searched every time, in their own relevance order.
-        searches = {
-            "itunes": (ITunesClient, ITunesError, playback.save_itunes_song),
-            "audius": (AudiusClient, AudiusError, playback.save_audius_song),
-        }
         playable = []
         playable_ids = set()
         for name in providers:
-            if name not in searches:
-                continue
-            client, error, save = searches[name]
             try:
-                tracks = client().search_tracks(query)
-            except error:
+                if name in ADAPTERS:
+                    tracks = ADAPTERS[name]().search(query)
+                    save = save_catalog_track
+                elif name == 'audius':
+                    tracks = AudiusClient().search_tracks(query)
+                    save = playback.save_audius_song
+                else:
+                    continue
+            except (CatalogError, AudiusError):
                 playable_search_error = True
                 continue
             for track in tracks:
@@ -303,6 +303,8 @@ def request_song(request, song_id, venue_slug=None):
             )
         else:
             decision = evaluate_request(venue, song)
+            if decision.inputs.get('score_decline'):
+                decision = spot_check(venue, song, decision, request.session.session_key)
             # Declined songs are saved as Rejected so the guest and staff can see what happened.
             song_request = SongRequest.objects.create(
                 song_id=song,
@@ -376,6 +378,7 @@ def staff_dashboard(request, venue_slug=None):
         "history_shown": HISTORY_SHOWN,
         "queue": queue,
         "counts": counts,
+        "feedback_reasons": VibeFeedback.REASONS,
         "signature": _dashboard_signature(venue, counts),
         "is_venue_owner": is_venue_owner,
         "managed_venues": list(_managed_venues(request.user)),
@@ -429,7 +432,8 @@ def update_request(request, request_id, venue_slug=None):
     song_request = get_object_or_404(SongRequest, pk=request_id, venue_id=venue)
     new_status = request.POST.get("status")
     try:
-        update_request_status(venue, song_request.pk, new_status)
+        update_request_status(venue, song_request.pk, new_status, staff_user=request.user,
+                              reason=request.POST.get('reason', ''))
         messages.success(request, f"\"{song_request.song_id.title}\" marked {new_status.lower()}.")
     except ValueError as error:
         messages.error(request, str(error))
@@ -574,7 +578,8 @@ def venue_player_finished(request, venue_slug, entry_id):
     if not playback.stream_url(entry.song_request_id.song_id):
         return JsonResponse({'error': 'This song cannot play in the venue player.'}, status=400)
     try:
-        update_request_status(venue, entry.song_request_id_id, SongRequest.PLAYED)
+        update_request_status(venue, entry.song_request_id_id, SongRequest.PLAYED,
+                              staff_user=request.user, playback_completed=True)
     except (ValueError, SongRequest.DoesNotExist):
         return JsonResponse({'error': 'This song is no longer approved.'}, status=409)
     return JsonResponse({'status': SongRequest.PLAYED})
@@ -598,7 +603,8 @@ def change_queue(request, venue_slug, entry_id):
                 raise ValueError('Priority must be a number between -10 and 10.') from None
             set_queue_priority(venue, entry.pk, priority)
         elif action == 'remove':
-            update_request_status(venue, entry.song_request_id_id, SongRequest.REMOVED)
+            update_request_status(venue, entry.song_request_id_id, SongRequest.REMOVED,
+                                  staff_user=request.user, reason=request.POST.get('reason', ''))
         else:
             raise ValueError('Invalid queue action.')
     except ValueError as error:

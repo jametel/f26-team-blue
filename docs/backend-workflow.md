@@ -4,15 +4,35 @@ A Django administrator creates venues and assigns their owners. Assign an owner 
 
 Staff and owners share one venue dashboard at `/venues/<slug>/staff/`. Both can review requests, manage the queue, open the venue player and turn requests on or off. The venue's owner (and superusers) also see owner-only panels: a requests overview, team management, music settings, allowed or blocked genres, and blocked songs. The Owner role alone is not enough; the account must own that venue. Owners can add an existing account as staff by username, unless it belongs to another venue or is an owner or administrator account. The older `/venues/<slug>/owner/` link redirects owners to the shared dashboard. Django admin can still manage all of these settings.
 
-Song metadata is stored in `SongFeatures`. Values migrated from the old Song fields are marked `legacy-unverified` because their original source is unknown. `core.services.song_features` provides cache lookup and a refresh interface for providers. No BPM, mood, or explicit-content provider is configured yet.
+## Vibe settings and preview analysis
 
-The Vibe Engine checks the venue's blacklist, explicit policy, genre filters, and BPM range when a song is requested. It records the decision and reasons. Unknown values follow the venue's policy, which defaults to staff review. The outcome decides what happens next:
+Venue owners can open **Vibe** on the staff dashboard, load a preset, adjust tempo and energy, choose strictness, and test a saved song using the settings currently in the form. **Test a song** may fill the shared profile cache. It creates no request, decision, or feedback. Saving creates a new settings version. Existing venues keep their previous BPM rule until an owner saves their Vibe settings.
 
-- Accepted: the request joins the approved queue immediately, without staff review.
-- Staff review: the request waits as Pending until staff approve or reject it.
-- Rejected: the request is saved with the Rejected status and never enters the queue. The guest sees the reason in the message and in My Requests, and staff see it in the request list marked as declined automatically by music rules. It cannot be approved and does not count toward the guest's limit.
+Blocked songs, disallowed explicit content, and genre rules take precedence. Genre rules can use a catalog label such as `Hip-Hop/Rap` or a family such as `hip-hop`. The score combines available components by confidence. A shortfall in reliable data follows the venue's unknown-details rule. Strictness controls the minimum coverage and the accept and decline thresholds. Settings and model versions, source confidence, score, and component values are saved with request decisions.
 
-Guests and staff see reasons in plain language, such as "Tempo (BPM) not verified". `SongDecision` stores the reason codes for auditing, and `SongDecision.REASON_LABELS` maps them to the displayed text.
+Only venues with active audio targets need request-time preview analysis. The first qualifying request waits up to five seconds. RhythmiQ keeps the derived tempo, half and double tempo candidates, energy, loudness and beat strength in PostgreSQL. Preview bytes are decoded in memory and discarded. Analysis jobs have a retry limit and an analyzer version. Each fact keeps its own source. Fresh manually verified signals have priority, and refreshing catalog facts cannot overwrite audio signals. Add verified facts one at a time in Django admin under **Song signals**.
+
+For an existing Docker installation, back up the database before upgrading and rebuild the web image. Startup migrates the database and warms the analyzer. The web image measured 1.16 GB in the development build. The optional mood worker has its own image.
+
+```powershell
+docker compose exec web python manage.py analyze_songs --missing
+docker compose exec web python manage.py analyze_songs --file demo_songs.txt --lookup
+```
+
+A list contains one saved song ID or numeric iTunes track ID per line. The optional `--lookup` seeds or refreshes iTunes catalog entries in batches. Only derived data is retained. iTunes previews are used for the class proof of concept. A licensed playback provider can replace the iTunes catalog adapter for a venue deployment.
+
+### Reference songs and feedback
+
+Test a song, then add it as a reference or mark it as never play. Once three references have reliable measurements, **Suggest ranges from reference songs** fills an editable form. The first settings save for a venue without prior requests starts an initial review period. The first 20 requests that pass the hard rules go to staff, and the dashboard shows the count. Owners can load the tuning of another venue they own.
+
+Staff approvals, rejections and removals, completed preview playback, and owner reference or blocking actions collect feedback. Rejections and removals can include a reason. Suggestions require at least eight supporting songs and the owner can apply or undo an adjustment. Automatic mode can lower the acceptance threshold by at most 0.05 or widen an energy range by at most 10% in a week. A repeatable one-in-20 sample of score-based declines gives staff a chance to catch false rejections. Hard-rule declines are never sampled.
+
+Run `docker compose exec web python manage.py train_vibe_models` to fit opted-in models and apply eligible automatic adjustments. Centroids start at 30 labels and decay with a 30-day half-life. At 150 labels, a logistic model is considered when it improves calibration on held-out recent labels. Model training uses observed actions and plays.
+
+### Optional mood worker
+
+The standard demo uses tempo and energy. To add mood tags and reference similarity, set `VIBE_MOOD_ENABLED=1` in the Compose `.env` and run `docker compose --profile mood up --build -d`. CLAP model weights download into a named volume on the first job. The worker claims jobs from PostgreSQL, and previews are analyzed without delaying guest requests. Use **Moods** and **Reference songs** to opt a venue's scoring into those components.
+
 
 Owners and assigned staff can enable or disable new requests from the venue dashboard. Request submission uses the venue's database lock to enforce the duplicate check and the limit of five songs per guest that are pending or waiting in the queue during concurrent submissions.
 
@@ -48,13 +68,13 @@ Only results with an HTTPS preview on an Apple domain are kept. Each is saved as
 |---|---|---|
 | `trackName`, `artistName` | `title`, `artist` | Display |
 | `collectionName`, `releaseDate`, `trackTimeMillis` | `album`, `release_year`, `duration_ms` | Display, telling versions apart |
-| `primaryGenreName` | `genre` and `SongFeatures.genre` | Genre rules |
-| `trackExplicitness` | `explicitness` and `SongFeatures.is_explicit` | Explicit rule |
+| `primaryGenreName` | `genre` and `SongSignal (genre)` | Genre rules |
+| `trackExplicitness` | `explicitness` and `SongSignal (explicit)` | Explicit rule |
 | `previewUrl` | `preview_url` | Search preview and venue player |
 | `artworkUrl100` (resized to 300 px) | `artwork_url` | Search, dashboard and player |
 | `trackViewUrl` | `store_url` | Stored only; not shown |
 
-iTunes returns no BPM, mood or ISRC, so a venue BPM range always sends iTunes songs to staff review. In testing, explicit originals were returned only as their clean edits (`cleaned`). The preview that plays is that clean edit, so `cleaned` counts as not explicit; `explicit` counts as explicit and anything else as unknown.
+iTunes returns no BPM, mood or ISRC. Tempo is measured from the preview when the venue uses a tempo target. In testing, explicit originals were returned only as their clean edits (`cleaned`). The preview that plays is that clean edit, so `cleaned` counts as not explicit; `explicit` counts as explicit and anything else as unknown.
 
 `TRUSTED_FEATURE_SOURCES = ("itunes",)` lets the Vibe Engine use iTunes genre and explicit values without manual verification, within the same 90-day age limit. Each search refreshes them. A record with a `manual-verified:` source is never overwritten. Genre rules compare names exactly (ignoring case), so use Apple's names such as `Hip-Hop/Rap` or `R&B/Soul`; the owner's genre box suggests them.
 
@@ -66,7 +86,7 @@ Previews are 30 seconds, so the venue player advances quickly.
 
 With `musicbrainz` enabled, search uses locally cached songs first and queries MusicBrainz when no local match exists. The Search more songs button also queries MusicBrainz and combines results with cached songs, deduplicating by recording ID. Cached results remain available if the provider fails. Results display MusicBrainz recording descriptions when available. Results sharing a title and artist also show their recording IDs because they can represent different recordings. Some recordings have no description, so their version may remain unclear.
 
-The Vibe Engine reads `SongFeatures`, not the search result's inferred fields. Missing or unverified features follow the venue's unknown-song policy, which defaults to staff review. MusicBrainz search does not provide a verified explicit-content flag or BPM. iTunes is the only trusted automatic feature source.
+The Vibe Engine reads `SongSignal`, not the search result's inferred fields. Missing or unverified features follow the venue's unknown-song policy, which defaults to staff review. MusicBrainz search does not provide a verified explicit-content flag or BPM. iTunes is the trusted catalog source. Preview analyzers supply audio facts separately.
 
 ## Venue dashboard
 
@@ -99,7 +119,7 @@ Keep the player tab open. Automatic advancement relies on staying on one page. R
 Limitations and licensing:
 
 - The Audius catalog is mostly independent music. Searches for well-known songs mostly return covers, remixes, and unofficial edits rather than original recordings, and those uploads may not be authorized by the rights holders.
-- Audius genre is chosen by the uploader, and BPM is an automatic estimate. Neither is written to `SongFeatures`, so the Vibe Engine still treats Audius songs as unknown (#46).
+- Audius genre is chosen by the uploader, and BPM is an automatic estimate. Neither is written to `SongSignal`, so the Vibe Engine still treats Audius songs as unknown (#46).
 - Unauthenticated requests work but have an unpublished rate limit. The free API plan, which uses a key, allows 10 requests per second and 500,000 per month.
 - The Audius API Terms and Open Music License require attribution for commercial use: artist, copyright notice, a reference to the license, and a link. The player currently shows only the artist and provider.
 - A free API does not license public performance. A real venue would also need public-performance licenses from performing rights organizations such as ASCAP and BMI, or a licensed business music service. This setup is for the class demo.
@@ -112,4 +132,4 @@ The player may offer a preview or require an account depending on Spotify and th
 
 ## Verified manual song features
 
-A Django administrator can enter known values in Song features, name the evidence source and confirm verification. Leave unknown fields blank. Saved values receive a `manual-verified:` source and verification time. The Vibe Engine uses only manually verified values with a verification time within the last 90 days; other values follow the venue's unknown-song policy. The provisional age limit is `SONG_FEATURE_MAX_AGE_DAYS` in settings and should be reviewed by the team. The app does not independently verify the evidence and does not yet trust a third-party feature provider.
+A Django administrator can enter known values in Song signals, name the evidence source and confirm verification. Leave unknown fields blank. Saved values receive a `manual-verified:` source and verification time. The Vibe Engine gives priority to manual values verified within the last 90 days. Other facts are resolved independently from trusted sources. The provisional age limit is `SONG_FEATURE_MAX_AGE_DAYS` in settings and should be reviewed by the team. The app does not independently verify the evidence and does not yet trust a third-party feature provider.

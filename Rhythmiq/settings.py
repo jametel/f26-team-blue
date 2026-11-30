@@ -31,6 +31,7 @@ DEBUG = True
 
 ALLOWED_HOSTS = [host.strip() for host in os.getenv('ALLOWED_HOSTS', '').split(',') if host.strip()]
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "")
+VIBE_MOOD_ENABLED = os.getenv("VIBE_MOOD_ENABLED", "0") == "1"
 # Manually verified metadata older than this falls back to the unknown-song policy.
 SONG_FEATURE_MAX_AGE_DAYS = 90
 # Catalog sources whose song details the Vibe Engine uses without manual verification.

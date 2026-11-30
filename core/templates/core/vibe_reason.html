@@ -1,0 +1,4 @@
+<select name="reason" aria-label="Reason for rejection or removal">
+    <option value="">Reason (optional)</option>
+    {% for value, label in feedback_reasons %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+</select>

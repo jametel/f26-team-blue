@@ -80,6 +80,7 @@
             <form method="post" action="{% url 'venue_update_request' current_venue.slug song_request.id %}" class="action-form review-actions">
                 {% csrf_token %}
                 <button type="submit" name="status" value="APPROVED" class="btn btn-primary btn-small">Approve</button>
+                {% include "core/vibe_reason.html" %}
                 <button type="submit" name="status" value="REJECTED" class="btn btn-danger btn-small">Reject</button>
             </form>
         </article>
@@ -122,6 +123,7 @@
                     {% csrf_token %}
                     <button class="icon-btn" name="action" value="up" type="submit" aria-label="Move {{ song.title }} up" title="Move up">↑</button>
                     <button class="icon-btn" name="action" value="down" type="submit" aria-label="Move {{ song.title }} down" title="Move down">↓</button>
+                    {% include "core/vibe_reason.html" %}
                     <button class="icon-btn danger" name="action" value="remove" type="submit" aria-label="Remove {{ song.title }} from the queue" title="Remove">✕</button>
                 </form>
                 <details class="more-actions">

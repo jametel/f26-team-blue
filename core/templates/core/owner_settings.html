@@ -64,21 +64,21 @@
     <p class="muted">The person needs a RhythmiQ account first. They can create one on the Register page.</p>
 </section>
 
+{% include "core/vibe_form.html" with venue=current_venue %}
+
 <section class="panel dashboard-panel" id="music-rules">
     <h2>Music rules <span class="badge">Owner only</span></h2>
     <p class="muted">Rules apply to new requests. They rely on verified song details; songs without them follow your choice for unknown details.</p>
 
     <form method="post" action="{% url 'venue_music_rules' current_venue.slug %}" class="settings-form">
         {% csrf_token %}
-        <label>{{ music_form.min_bpm.label }} {{ music_form.min_bpm }}</label>
-        <label>{{ music_form.max_bpm.label }} {{ music_form.max_bpm }}</label>
         <label>{{ music_form.unknown_policy.label }} {{ music_form.unknown_policy }}</label>
         <label class="checkbox-label">{{ music_form.allow_explicit }} {{ music_form.allow_explicit.label }}</label>
         <button type="submit" class="btn btn-primary btn-small">Save rules</button>
     </form>
 
     <h3>Genres</h3>
-    <p class="muted">Blocked genres are always rejected. If any genre is allowed, other genres are rejected. Genres must match the catalog's names exactly, such as Hip-Hop/Rap or R&amp;B/Soul; the box suggests them.</p>
+    <p class="muted">Blocked genres are always rejected. If any genre is allowed, other genres are rejected. Enter a catalog genre such as Hip-Hop/Rap or a family such as hip-hop or electronic.</p>
     {% for rule in genre_rules %}
         <div class="song-item rule-item">
             <div class="song-info"><strong>{{ rule.genre }}</strong><p>{% if rule.is_allowed %}Allowed{% else %}Blocked{% endif %}</p></div>
@@ -96,6 +96,7 @@
         <label>Genre <input type="text" name="genre" maxlength="100" required list="catalog-genres"></label>
         {# Apple Music genre names, as iTunes search results report them. #}
         <datalist id="catalog-genres">
+            <option value="hip-hop"><option value="r&amp;b"><option value="electronic"><option value="children">
             <option value="Alternative"><option value="Blues"><option value="Children's Music">
             <option value="Christian &amp; Gospel"><option value="Classical"><option value="Country">
             <option value="Dance"><option value="Electronic"><option value="Hip-Hop/Rap">

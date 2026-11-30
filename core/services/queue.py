@@ -3,10 +3,11 @@ from django.db.models import Max
 
 from core.models import Queue, SongDecision, SongRequest
 from core.services.venue import lock_venue
+from core.services.vibe_feedback import record_transition
 
 
 @transaction.atomic
-def update_request_status(venue, request_id, new_status):
+def update_request_status(venue, request_id, new_status, *, staff_user=None, reason='', playback_completed=False):
     lock_venue(venue)
     song_request = SongRequest.objects.select_for_update().get(pk=request_id, venue_id=venue)
     allowed = {
@@ -25,6 +26,8 @@ def update_request_status(venue, request_id, new_status):
         Queue.objects.filter(venue_id=venue, song_request_id=song_request).delete()
     song_request.status = new_status
     song_request.save(update_fields=['status'])
+    if staff_user is not None:
+        record_transition(song_request, staff_user, reason=reason, playback_completed=playback_completed)
     return song_request
 
 

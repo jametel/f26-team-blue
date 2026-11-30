@@ -14,7 +14,7 @@ RhythmiQ is a web app for venue song requests. Guests can search and request son
 
 4. Open `http://localhost:8000`, or use the port set in `WEB_PORT`.
 
-The web service applies database migrations when it starts. Back up an existing database before starting an upgraded version. See [database upgrades](docs/database-upgrades.md) for details.
+The web service applies database migrations and warms the preview analyzer when it starts. The web image is about 1.2 GB. Back up an existing database before starting an upgraded version. See [database upgrades](docs/database-upgrades.md) for details.
 
 ## Documentation
 
@@ -22,7 +22,7 @@ The web service applies database migrations when it starts. Back up an existing 
 - [Venue QR codes](docs/venue-qr-codes.md): public address configuration and phone testing.
 - [Backend workflow](docs/backend-workflow.md): venue settings, Vibe Engine, queue, and tests.
 
-Song search uses the iTunes Search API by default, and the venue player plays 30-second previews of approved songs in queue order. See the [backend workflow](docs/backend-workflow.md) for search providers and playback limits. Stripe payments run in test mode only.
+Song search uses the iTunes Search API by default. The Vibe Engine can measure tempo and energy from those previews, and the venue player plays 30-second previews of approved songs in queue order. See the [backend workflow](docs/backend-workflow.md) for search providers and playback limits. Stripe payments run in test mode only.
 
 ## Team
 
