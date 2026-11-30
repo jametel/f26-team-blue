@@ -33,3 +33,8 @@ def can_manage_venue(user, venue):
     if user.is_superuser or venue.owner_id == user.pk:
         return True
     return get_role(user) in (STAFF, OWNER) and venue.staff.filter(pk=user.pk).exists()
+
+
+def can_own_venue(user, venue):
+    """Owner-only controls need the Owner role and ownership of this venue (or superuser)."""
+    return get_role(user) == OWNER and (user.is_superuser or venue.owner_id == user.pk)

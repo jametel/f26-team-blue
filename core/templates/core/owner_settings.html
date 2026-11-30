@@ -1,0 +1,149 @@
+<section class="panel dashboard-panel" id="team">
+    <div class="panel-heading">
+        <div>
+            <h2>Users &amp; Roles <span class="badge">Owner only</span></h2>
+            <p class="muted">Manage team permissions and access.</p>
+        </div>
+    </div>
+
+    <div class="table-scroll">
+        <table>
+            <thead>
+                <tr>
+                    <th>User</th>
+                    <th>Current Role</th>
+                    <th>Change Role</th>
+                </tr>
+            </thead>
+
+            <tbody>
+                {% for entry in users %}
+                <tr>
+                    <td class="bold-cell">{{ entry.user.username }}</td>
+                    <td><span class="status-pill">{{ entry.role|default:"None" }}</span></td>
+                    <td>
+                        {% if entry.user != request.user and not entry.user.is_superuser and entry.user.pk != current_venue.owner_id %}
+                        <form method="post"
+                              action="{% url 'venue_set_user_role' current_venue.slug entry.user.id %}"
+                              class="action-form">
+                            {% csrf_token %}
+                            <select name="role" class="role-select" aria-label="Role for {{ entry.user.username }}">
+                                {% for r in assignable_roles %}
+                                <option value="{{ r }}" {% if r == entry.role %}selected{% endif %}>{{ r }}</option>
+                                {% endfor %}
+                            </select>
+                            <button type="submit" class="btn btn-primary btn-small">Save</button>
+                        </form>
+                        <form method="post"
+                              action="{% url 'venue_remove_staff' current_venue.slug entry.user.id %}"
+                              class="action-form">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-danger btn-small">Remove</button>
+                        </form>
+                        {% else %}
+                        <span class="muted">No changes available</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% empty %}
+                <tr>
+                    <td colspan="3" class="muted">No users found.</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <form method="post" action="{% url 'venue_add_staff' current_venue.slug %}" class="settings-form">
+        {% csrf_token %}
+        <label>Add staff by username
+            <input type="text" name="username" maxlength="150" autocomplete="off" required>
+        </label>
+        <button type="submit" class="btn btn-primary btn-small">Add to team</button>
+    </form>
+    <p class="muted">The person needs a RhythmiQ account first. They can create one on the Register page.</p>
+</section>
+
+<section class="panel dashboard-panel" id="music-rules">
+    <h2>Music rules <span class="badge">Owner only</span></h2>
+    <p class="muted">Rules apply to new requests. They rely on verified song details; songs without them follow your choice for unknown details.</p>
+
+    <form method="post" action="{% url 'venue_music_rules' current_venue.slug %}" class="settings-form">
+        {% csrf_token %}
+        <label>{{ music_form.min_bpm.label }} {{ music_form.min_bpm }}</label>
+        <label>{{ music_form.max_bpm.label }} {{ music_form.max_bpm }}</label>
+        <label>{{ music_form.unknown_policy.label }} {{ music_form.unknown_policy }}</label>
+        <label class="checkbox-label">{{ music_form.allow_explicit }} {{ music_form.allow_explicit.label }}</label>
+        <button type="submit" class="btn btn-primary btn-small">Save rules</button>
+    </form>
+
+    <h3>Genres</h3>
+    <p class="muted">Blocked genres are always rejected. If any genre is allowed, other genres are rejected. Genres must match the catalog's names exactly, such as Hip-Hop/Rap or R&amp;B/Soul; the box suggests them.</p>
+    {% for rule in genre_rules %}
+        <div class="song-item rule-item">
+            <div class="song-info"><strong>{{ rule.genre }}</strong><p>{% if rule.is_allowed %}Allowed{% else %}Blocked{% endif %}</p></div>
+            <form method="post" action="{% url 'venue_genre_rules' current_venue.slug %}" class="action-form">
+                {% csrf_token %}
+                <input type="hidden" name="rule_id" value="{{ rule.pk }}">
+                <button type="submit" name="action" value="remove" class="btn btn-danger btn-small">Remove</button>
+            </form>
+        </div>
+    {% empty %}
+        <p>No genre rules.</p>
+    {% endfor %}
+    <form method="post" action="{% url 'venue_genre_rules' current_venue.slug %}" class="settings-form">
+        {% csrf_token %}
+        <label>Genre <input type="text" name="genre" maxlength="100" required list="catalog-genres"></label>
+        {# Apple Music genre names, as iTunes search results report them. #}
+        <datalist id="catalog-genres">
+            <option value="Alternative"><option value="Blues"><option value="Children's Music">
+            <option value="Christian &amp; Gospel"><option value="Classical"><option value="Country">
+            <option value="Dance"><option value="Electronic"><option value="Hip-Hop/Rap">
+            <option value="Holiday"><option value="Jazz"><option value="K-Pop"><option value="Karaoke">
+            <option value="Latin"><option value="Metal"><option value="Pop"><option value="R&amp;B/Soul">
+            <option value="Reggae"><option value="Rock"><option value="Singer/Songwriter">
+            <option value="Soundtrack"><option value="World">
+        </datalist>
+        <label>Rule
+            <select name="rule">
+                <option value="block">Block</option>
+                <option value="allow">Allow</option>
+            </select>
+        </label>
+        <button type="submit" name="action" value="add" class="btn btn-primary btn-small">Add genre rule</button>
+    </form>
+
+    <h3>Blocked songs</h3>
+    <p class="muted">Blocking stops new requests for a song. Requests already made stay as they are.</p>
+    {% for entry in blocked_songs %}
+        <div class="song-item rule-item">
+            <div class="song-info"><strong>{{ entry.song_id.title }}</strong><p>{{ entry.song_id.artist }}</p></div>
+            <form method="post" action="{% url 'venue_blocked_songs' current_venue.slug %}" class="action-form">
+                {% csrf_token %}
+                <input type="hidden" name="entry_id" value="{{ entry.pk }}">
+                <button type="submit" name="action" value="remove" class="btn btn-secondary btn-small">Unblock</button>
+            </form>
+        </div>
+    {% empty %}
+        <p>No blocked songs.</p>
+    {% endfor %}
+    {% if blockable_songs %}
+    <form method="post" action="{% url 'venue_blocked_songs' current_venue.slug %}" class="settings-form">
+        {% csrf_token %}
+        <label>Song requested here
+            <select name="song_id">
+                {% for song in blockable_songs %}
+                <option value="{{ song.pk }}">{{ song.title }} - {{ song.artist }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <button type="submit" name="action" value="add" class="btn btn-danger btn-small">Block song</button>
+    </form>
+    {% else %}
+        <p class="muted">Songs appear here to block after guests request them.</p>
+    {% endif %}
+
+    {% if user.is_staff %}
+        <p><a href="{% url 'admin:core_venue_change' current_venue.pk %}">Open this venue in Django admin</a></p>
+    {% endif %}
+</section>

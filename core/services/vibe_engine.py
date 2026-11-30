@@ -1,4 +1,8 @@
 from dataclasses import dataclass
+from datetime import timedelta
+
+from django.conf import settings
+from django.utils import timezone
 
 from core.models import SongDecision, VenueConfig, VenueSongBlacklist, venueGenreFilter
 from core.services.song_features import get_song_features
@@ -14,7 +18,13 @@ class VibeDecision:
 def evaluate_request(venue, song):
     config = VenueConfig.objects.filter(venue=venue).first() or VenueConfig(venue=venue)
     features = get_song_features(song)
-    trusted = bool(features and features.source and 'unverified' not in features.source.casefold())
+    max_age_days = getattr(settings, 'SONG_FEATURE_MAX_AGE_DAYS', 90)
+    trusted_sources = tuple(getattr(settings, 'TRUSTED_FEATURE_SOURCES', ()))
+    trusted = bool(
+        features and (features.source.startswith('manual-verified:') or features.source in trusted_sources)
+        and features.refreshed_at
+        and timezone.now() - timedelta(days=max_age_days) <= features.refreshed_at <= timezone.now()
+    )
     genre = features.genre.strip().casefold() if trusted and features.genre else None
     bpm = features.bpm if trusted and features.bpm and features.bpm > 0 else None
     explicit = features.is_explicit if trusted else None
@@ -37,6 +47,7 @@ def evaluate_request(venue, song):
         'source': features.source if features else None,
         'confidence': str(features.confidence) if features and features.confidence is not None else None,
         'refreshed_at': features.refreshed_at.isoformat() if features and features.refreshed_at else None,
+        'metadata_trusted': trusted,
     }
     rejected = []
     unknown = []

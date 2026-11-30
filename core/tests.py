@@ -8,7 +8,9 @@ from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from tempfile import NamedTemporaryFile
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
+from django.utils import timezone
+from datetime import timedelta
 from django.urls import reverse
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event, Lock
@@ -28,6 +30,9 @@ from core import roles
 from core.models import (Queue, Song, SongDecision, SongFeatures, SongRequest, Venue, VenueConfig,
                          VenueSongBlacklist, venueGenreFilter)
 from core.services.queue import move_queue_entry, set_queue_priority, update_request_status
+from core.services.audius import AudiusClient, AudiusError
+from core.services.itunes import ITunesClient, ITunesError
+from django.core.cache import cache
 from core.services.musicbrainz import MusicBrainzClient, MusicBrainzError
 from core.services.song_features import FeatureData, get_song_features, refresh_song_features
 from core.services.vibe_engine import evaluate_request
@@ -48,6 +53,24 @@ def choose_venue(client, venue):
     session = client.session
     session['venue_slug'] = venue.slug
     session.save()
+
+
+# Song search calls external catalogs. This patches the shared requests.get so every provider
+# gets an empty result; tests that need catalog data patch the call or the search method again.
+_offline_audius_http = patch('core.services.audius.requests.get')
+# Most search tests below were written for MusicBrainz and Audius results. iTunes tests opt in
+# with override_settings(SEARCH_PROVIDERS=['itunes']), the app's default.
+_legacy_search_providers = override_settings(SEARCH_PROVIDERS=['audius', 'musicbrainz'])
+
+
+def setUpModule():
+    _offline_audius_http.start().return_value.json.return_value = {'data': [], 'results': []}
+    _legacy_search_providers.enable()
+
+
+def tearDownModule():
+    _legacy_search_providers.disable()
+    _offline_audius_http.stop()
 
 
 class RoleGroupTests(TestCase):
@@ -82,7 +105,7 @@ class AuthTests(TestCase):
         cases = {
             roles.CUSTOMER: "customer_dashboard",
             roles.STAFF: "staff_dashboard",
-            roles.OWNER: "owner_dashboard",
+            roles.OWNER: "staff_dashboard",
         }
         for role, target in cases.items():
             with self.subTest(role=role):
@@ -145,7 +168,9 @@ class AccessControlTests(TestCase):
             for page in pages:
                 with self.subTest(role=role, page=page):
                     status = self.client.get(reverse(page)).status_code
-                    self.assertEqual(status, 200 if page in ok else 403)
+                    # The old owner link redirects owners to the combined venue dashboard.
+                    success = 302 if page == "owner_dashboard" else 200
+                    self.assertEqual(status, success if page in ok else 403)
 
     def test_user_without_role_cannot_use_staff_pages(self):
         make_user("norole")
@@ -179,7 +204,7 @@ class NavigationTests(TestCase):
         customer = make_user('nav_customer', roles.CUSTOMER)
         venue = Venue.objects.create(name='Team venue', owner=owner)
         venue.staff.add(staff)
-        for user, target in ((owner, 'owner_dashboard'), (staff, 'staff_dashboard'),
+        for user, target in ((owner, 'staff_dashboard'), (staff, 'staff_dashboard'),
                              (customer, 'customer_dashboard')):
             with self.subTest(user=user.username):
                 self.client.force_login(user)
@@ -201,7 +226,7 @@ class NavigationTests(TestCase):
         self.assertContains(response, 'Your account')
         self.assertContains(response, reverse('admin:core_venue_add'))
         venue = Venue.objects.create(name='Admin venue', owner=admin)
-        response = self.client.get(reverse('venue_owner_dashboard', args=[venue.slug]))
+        response = self.client.get(reverse('venue_owner_dashboard', args=[venue.slug]), follow=True)
         self.assertContains(response, reverse('admin:core_venue_change', args=[venue.pk]))
 
     def test_account_venue_picker_opens_the_correct_dashboard(self):
@@ -214,7 +239,7 @@ class NavigationTests(TestCase):
         self.assertNotContains(page, reverse('select_dashboard_venue', args=[other.slug]))
         self.assertEqual(self.client.get(reverse('select_dashboard_venue', args=[other.slug])).status_code, 403)
         response = self.client.get(reverse('select_dashboard_venue', args=[venue.slug]), follow=True)
-        self.assertContains(response, 'Owner Dashboard')
+        self.assertContains(response, 'Owner view')
 
     def test_customer_can_choose_venue_from_account_page(self):
         customer = make_user('picker_customer', roles.CUSTOMER)
@@ -229,7 +254,7 @@ class NavigationTests(TestCase):
         choose_venue(self.client, Venue.objects.create(name='Unmanaged venue'))
         response = self.client.get(reverse('dashboard'), follow=True)
         self.assertContains(response, 'Choose a venue you manage')
-        self.assertNotContains(response, 'Staff Dashboard')
+        self.assertNotContains(response, 'Venue Dashboard')
 
 
 @override_settings(PUBLIC_BASE_URL='https://music.example.test')
@@ -510,6 +535,25 @@ class SongFeaturesTests(TestCase):
         self.assertEqual(get_song_features(self.song).bpm, 100)
 
 
+class ManualMetadataAdminTests(TestCase):
+    def test_manual_values_require_confirmation_and_save_provenance(self):
+        from django.contrib import admin
+        from core.admin import SongFeaturesAdmin, VerifiedSongFeaturesForm
+        song = Song.objects.create(id='manual-form-test', title='Manual', artist='Artist')
+        values = {'song': song.pk, 'genre': 'Jazz', 'bpm': 100, 'is_explicit': 'False',
+                  'evidence_source': 'Venue records'}
+        form = VerifiedSongFeaturesForm(data=values)
+        self.assertFalse(form.is_valid())
+        self.assertIn('confirm_verified', form.errors)
+        values['confirm_verified'] = 'on'
+        form = VerifiedSongFeaturesForm(data=values)
+        self.assertTrue(form.is_valid(), form.errors)
+        instance = form.save(commit=False)
+        SongFeaturesAdmin(SongFeatures, admin.site).save_model(None, instance, form, False)
+        self.assertEqual(instance.source, 'manual-verified:Venue records')
+        self.assertIsNotNone(instance.refreshed_at)
+
+
 class VenueRequestIsolationTests(TestCase):
     def setUp(self):
         self.owner = make_user('owner_a', roles.OWNER)
@@ -571,7 +615,7 @@ class VibeEngineTests(TestCase):
         self.config = VenueConfig.objects.create(venue=self.venue, min_bpm=80, max_bpm=120)
         self.song = Song.objects.create(title='Vibe song', artist='Artist', id='vibe-song')
         self.features = SongFeatures.objects.create(
-            song=self.song, source='manual', genre='Jazz', bpm=80, is_explicit=False,
+            song=self.song, source='manual-verified:test', genre='Jazz', bpm=80, is_explicit=False, refreshed_at=timezone.now(),
         )
         venueGenreFilter.objects.create(venue_id=self.venue, genre='Jazz', is_allowed=True)
 
@@ -613,6 +657,20 @@ class VibeEngineTests(TestCase):
         self.features.save()
         self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'REVIEW')
 
+    def test_stale_and_unverified_metadata_require_review(self):
+        self.features.refreshed_at = timezone.now() - timedelta(days=91)
+        self.features.save()
+        self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'REVIEW')
+        self.features.refreshed_at = timezone.now()
+        self.features.source = 'unverified-provider'
+        self.features.save()
+        self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'REVIEW')
+
+    def test_missing_verification_timestamp_requires_review(self):
+        self.features.refreshed_at = None
+        self.features.save()
+        self.assertEqual(evaluate_request(self.venue, self.song).outcome, 'REVIEW')
+
     def test_legacy_features_are_not_treated_as_verified(self):
         self.features.source = 'legacy-unverified'
         self.features.save()
@@ -632,8 +690,9 @@ class VibeEngineTests(TestCase):
         self.client.post(reverse('venue_request_song', args=[other.slug, self.song.pk]))
         rejected = SongDecision.objects.get(venue=other)
         self.assertEqual(rejected.outcome, 'REJECT')
-        self.assertIsNone(rejected.request)
-        self.assertFalse(SongRequest.objects.filter(venue_id=other).exists())
+        # Declined attempts are kept as Rejected requests so guests and staff can see them.
+        self.assertEqual(rejected.request.status, SongRequest.REJECTED)
+        self.assertFalse(Queue.objects.filter(venue_id=other).exists())
 
 
 class QueueTests(TestCase):
@@ -697,6 +756,75 @@ class QueueTests(TestCase):
         self.assertContains(response, 'Priority must be a number between -10 and 10.')
         entry.refresh_from_db()
         self.assertEqual(entry.priority, 0)
+
+
+class QueuePlaybackTests(TestCase):
+    def setUp(self):
+        self.staff = make_user('playback_staff', roles.STAFF)
+        self.venue = Venue.objects.create(name='Playback venue')
+        self.venue.staff.add(self.staff)
+        self.song = Song.objects.create(id='playback-song', title='Requested', artist='Artist')
+        self.request = SongRequest.objects.create(song_id=self.song, venue_id=self.venue)
+        update_request_status(self.venue, self.request.pk, SongRequest.APPROVED)
+        self.entry = Queue.objects.get(song_request_id=self.request)
+        self.url = reverse('venue_queue_playback', args=[self.venue.slug, self.entry.pk])
+        self.client.force_login(self.staff)
+
+    @patch('core.services.music_streaming.SpotifyClient')
+    def test_resolved_match_requires_confirmation_and_preserves_queue(self, client):
+        client.return_value.resolve_song.return_value = {
+            'external_url': 'https://open.spotify.com/track/abc123',
+            'matched_title': 'Matched title', 'matched_artists': 'Matched artist',
+        }
+        response = self.client.post(self.url)
+        self.assertContains(response, 'Matched title')
+        self.assertContains(response, 'https://open.spotify.com/embed/track/abc123')
+        self.request.refresh_from_db()
+        self.assertEqual(self.request.status, SongRequest.APPROVED)
+        self.assertTrue(Queue.objects.filter(pk=self.entry.pk).exists())
+
+    @patch('core.services.music_streaming.SpotifyClient')
+    def test_provider_failure_and_bad_urls_leave_queue_unchanged(self, client):
+        for url in ('https://example.com/track/abc', None):
+            client.return_value.resolve_song.return_value = {'external_url': url}
+            response = self.client.post(self.url, follow=True)
+            self.assertContains(response, 'Spotify lookup is unavailable')
+            self.assertTrue(Queue.objects.filter(pk=self.entry.pk).exists())
+
+    @patch('core.services.music_streaming.SpotifyClient')
+    def test_another_venue_cannot_resolve_the_queue_entry(self, client):
+        other = Venue.objects.create(name='Other playback venue')
+        self.assertEqual(self.client.post(reverse('venue_queue_playback', args=[other.slug, self.entry.pk])).status_code, 403)
+        client.assert_not_called()
+
+
+class SpotifyPlayerTests(TestCase):
+    def setUp(self):
+        self.song = Song.objects.create(id='player-test-song', title='Rock & Roll', artist='Artist Name')
+        self.url = reverse('play_song', args=[self.song.pk])
+
+    def test_search_offers_player_without_external_link(self):
+        response = self.client.get(reverse('song_search'), {'q': 'Rock'})
+        self.assertContains(response, 'Play here')
+        self.assertContains(response, self.url)
+        self.assertNotContains(response, 'open.spotify.com/search')
+
+    def test_manual_track_link_loads_in_embedded_player(self):
+        response = self.client.post(self.url, {'spotify_track': 'https://open.spotify.com/track/abc123?si=example'})
+        self.assertContains(response, 'https://open.spotify.com/embed/track/abc123')
+        self.assertContains(response, 'Confirm it matches your selection')
+
+    def test_rejects_other_hosts_and_invalid_urls(self):
+        for value in ('https://example.com/track/abc', 'https://open.spotify.com.evil.test/track/abc', 'https://[broken'):
+            response = self.client.post(self.url, {'spotify_track': value})
+            self.assertContains(response, 'Enter a valid Spotify track link')
+            self.assertNotContains(response, '<iframe')
+
+    @patch('core.services.music_streaming.SpotifyClient', side_effect=ValueError('missing credentials'))
+    def test_missing_credentials_shows_manual_option(self, client):
+        response = self.client.post(self.url)
+        self.assertContains(response, 'Spotify lookup is unavailable')
+        self.assertContains(response, 'Spotify track link')
 
 
 class SearchReliabilityTests(TestCase):
@@ -874,22 +1002,25 @@ class RequestIntegrationTests(TestCase):
         venue.staff.add(staff)
         VenueConfig.objects.create(venue=venue, min_bpm=80, max_bpm=120)
         song = Song.objects.create(title='Integration song', artist='Artist', id='integration')
-        SongFeatures.objects.create(song=song, source='manual', bpm=100, is_explicit=False)
+        SongFeatures.objects.create(song=song, source='manual-verified:test', bpm=100, is_explicit=False, refreshed_at=timezone.now())
 
         self.client.get(reverse('select_venue', args=[venue.slug]))
         search = self.client.get(reverse('venue_song_search', args=[venue.slug]), {'q': 'Integration'})
         self.assertContains(search, 'Integration song')
         self.assertContains(search, reverse('venue_request_song', args=[venue.slug, song.pk]))
-        self.client.post(reverse('venue_request_song', args=[venue.slug, song.pk]))
+        response = self.client.post(reverse('venue_request_song', args=[venue.slug, song.pk]), follow=True)
+        self.assertContains(response, 'was accepted and is in the queue')
         song_request = SongRequest.objects.get(venue_id=venue)
         self.assertEqual(song_request.decisions.get().outcome, SongDecision.Outcome.ACCEPT)
-        self.assertContains(self.client.get(reverse('venue_customer_dashboard', args=[venue.slug])), 'Integration song')
+        # A song that meets every rule joins the queue without staff review.
+        self.assertEqual(song_request.status, SongRequest.APPROVED)
+        self.assertTrue(Queue.objects.filter(venue_id=venue, song_request_id=song_request).exists())
+        self.assertContains(self.client.get(reverse('venue_customer_dashboard', args=[venue.slug])), 'Approved')
 
         staff_client = self.client_class()
         staff_client.login(username='integration_staff', password=PASSWORD)
-        staff_client.post(reverse('venue_update_request', args=[venue.slug, song_request.pk]), {'status': 'APPROVED'})
-        self.assertTrue(Queue.objects.filter(venue_id=venue, song_request_id=song_request).exists())
-        self.assertContains(self.client.get(reverse('venue_customer_dashboard', args=[venue.slug])), 'Approved')
+        dashboard = staff_client.get(reverse('venue_staff_dashboard', args=[venue.slug]))
+        self.assertContains(dashboard, 'Accepted: added to the queue automatically')
         staff_client.post(reverse('venue_update_request', args=[venue.slug, song_request.pk]), {'status': 'PLAYED'})
         song_request.refresh_from_db()
         self.assertEqual(song_request.status, SongRequest.PLAYED)
@@ -1151,8 +1282,24 @@ class RequestMigrationTests(TransactionTestCase):
         return executor.loader.project_state([('core', target)]).apps
 
     def tearDown(self):
-        self.migrate_to('0021_song_recording_details')
+        # Return to the newest migration so later tests run against the current schema.
+        self.migrate_to(MigrationLoader(connection).graph.leaf_nodes('core')[0][1])
         super().tearDown()
+
+    def test_playback_upgrade_preserves_existing_song_and_queue(self):
+        old = self.migrate_to('0021_song_recording_details')
+        venue = old.get_model('core', 'Venue').objects.create(name='Existing venue', slug='existing-playback')
+        song = old.get_model('core', 'Song').objects.create(id='existing-recording', title='Existing', artist='Artist')
+        request = old.get_model('core', 'SongRequest').objects.create(song_id=song, venue_id=venue, status='APPROVED')
+        old.get_model('core', 'Queue').objects.create(venue_id=venue, song_request_id=request, position=1)
+        old.get_model('core', 'SongFeatures').objects.create(song=song, source='manual-verified:test', bpm=95)
+
+        current = self.migrate_to('0023_song_catalog_details')
+        restored = current.get_model('core', 'Song').objects.get(pk=song.pk)
+        self.assertEqual((restored.title, restored.playback_provider, restored.playback_id), ('Existing', '', ''))
+        self.assertEqual(restored.preview_url, '')
+        self.assertEqual(current.get_model('core', 'SongFeatures').objects.get(song_id=song.pk).bpm, 95)
+        self.assertTrue(current.get_model('core', 'Queue').objects.filter(song_request_id_id=request.pk).exists())
 
     def test_song_identifiers_and_related_records_survive_0019(self):
         old = self.migrate_to('0018_venue_requests_enabled')
@@ -1261,3 +1408,650 @@ class RequestMigrationTests(TransactionTestCase):
         entries = current.get_model('core', 'Queue').objects.order_by('position')
         self.assertEqual(list(entries.values_list('song_request_id_id', flat=True)), [first.pk, second.pk])
         self.assertEqual(list(entries.values_list('position', flat=True)), [1, 2])
+
+
+def audius_track(track_id='abc12', **overrides):
+    """A raw Audius API track that is freely streamable unless overridden."""
+    track = {
+        'id': track_id, 'title': 'Playable song', 'genre': 'Electronic', 'duration': 200,
+        'is_streamable': True, 'is_stream_gated': False, 'stream_conditions': None,
+        'access': {'stream': True, 'download': False}, 'stream': {'url': 'https://audio.example.test/x'},
+        'user': {'name': 'Audius Artist'}, 'parental_warning_type': None,
+    }
+    track.update(overrides)
+    return track
+
+
+class AudiusClientTests(SimpleTestCase):
+    @patch('core.services.audius.requests.get')
+    def test_search_returns_only_freely_streamable_tracks(self, get):
+        get.return_value.json.return_value = {'data': [
+            audius_track('ok1'),
+            audius_track('nostream', is_streamable=False),
+            audius_track('nourl', stream=None),
+            audius_track('gated', is_stream_gated=True, stream_conditions={'usdc_purchase': {}}),
+            audius_track('restricted', allowed_api_keys=['some-key']),
+            audius_track('noaccess', access={'stream': False}),
+            audius_track('djmix', duration=10940),
+            audius_track('bad id!'),
+            audius_track('notitle', title='  '),
+            'not a track',
+        ]}
+        tracks = AudiusClient().search_tracks('song')
+        self.assertEqual([track['id'] for track in tracks], ['ok1'])
+        self.assertEqual(tracks[0]['artist'], 'Audius Artist')
+        self.assertFalse(tracks[0]['is_explicit'])
+
+    @patch('core.services.audius.requests.get')
+    def test_explicit_warning_and_missing_artist(self, get):
+        get.return_value.json.return_value = {'data': [audius_track(parental_warning_type='explicit', user=None)]}
+        track = AudiusClient().search_tracks('song')[0]
+        self.assertTrue(track['is_explicit'])
+        self.assertEqual(track['artist'], 'Unknown Artist')
+
+    @patch('core.services.audius.requests.get')
+    def test_provider_failures_raise_audius_error(self, get):
+        get.side_effect = requests.Timeout()
+        with self.assertRaises(AudiusError):
+            AudiusClient().search_tracks('song')
+        get.side_effect = None
+        for payload in (['not', 'a', 'dict'], {'data': 'not a list'}):
+            get.return_value.json.return_value = payload
+            with self.assertRaises(AudiusError):
+                AudiusClient().search_tracks('song')
+        get.return_value.json.side_effect = ValueError('bad json')
+        with self.assertRaises(AudiusError):
+            AudiusClient().search_tracks('song')
+
+    def test_stream_url_is_resolved_by_the_api_at_play_time(self):
+        self.assertEqual(AudiusClient.stream_url('abc12'), 'https://api.audius.co/v1/tracks/abc12/stream')
+
+
+class AudiusSearchTests(TestCase):
+    def setUp(self):
+        self.track = AudiusClient._normalize(audius_track())
+
+    @patch('core.views.MusicBrainzClient.search_songs')
+    @patch('core.views.AudiusClient.search_tracks')
+    def test_playable_results_are_saved_and_listed_first(self, audius, musicbrainz):
+        audius.return_value = [self.track]
+        musicbrainz.return_value = [{'id': 'mb-id', 'title': 'Playable song', 'artist': 'Someone',
+                                     'genre': None, 'is_explicit': False}]
+        response = self.client.get(reverse('song_search'), {'q': 'Playable song'})
+        song = Song.objects.get(pk='audius:abc12')
+        self.assertEqual((song.playback_provider, song.playback_id), (Song.PlaybackProvider.AUDIUS, 'abc12'))
+        self.assertEqual([item['id'] for item in response.context['results']], ['audius:abc12', 'mb-id'])
+        self.assertContains(response, 'https://api.audius.co/v1/tracks/abc12/stream')
+        self.assertContains(response, 'Song information only')
+        self.assertContains(response, reverse('play_song', args=['mb-id']))
+        self.assertNotContains(response, reverse('play_song', args=['audius:abc12']))
+
+    @patch('core.views.MusicBrainzClient.search_songs', return_value=[])
+    @patch('core.views.AudiusClient.search_tracks')
+    def test_repeat_search_does_not_duplicate_cached_audius_song(self, audius, musicbrainz):
+        audius.return_value = [self.track]
+        self.client.get(reverse('song_search'), {'q': 'Playable'})
+        response = self.client.get(reverse('song_search'), {'q': 'Playable'})
+        self.assertEqual([item['id'] for item in response.context['results']], ['audius:abc12'])
+        self.assertEqual(Song.objects.filter(pk__startswith='audius:').count(), 1)
+
+    @patch('core.views.MusicBrainzClient.search_songs', return_value=[])
+    @patch('core.views.AudiusClient.search_tracks')
+    def test_guest_can_request_an_audius_song(self, audius, musicbrainz):
+        audius.return_value = [self.track]
+        venue = Venue.objects.create(name='Audius venue')
+        choose_venue(self.client, venue)
+        self.client.get(reverse('venue_song_search', args=[venue.slug]), {'q': 'Playable'})
+        self.client.post(reverse('venue_request_song', args=[venue.slug, 'audius:abc12']))
+        self.assertEqual(SongRequest.objects.get().song_id_id, 'audius:abc12')
+
+    @patch('core.views.AudiusClient.search_tracks', side_effect=AudiusError('down'))
+    def test_audius_failure_keeps_song_information_results(self, audius):
+        Song.objects.create(id='cached-info', title='Cached tune', artist='Artist')
+        response = self.client.get(reverse('song_search'), {'q': 'Cached'})
+        self.assertContains(response, 'Playable song search is temporarily unavailable')
+        self.assertContains(response, 'Cached tune')
+
+    def test_playback_source_must_name_provider_and_track(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Song.objects.create(id='half-source', title='T', artist='A', playback_provider=Song.PlaybackProvider.AUDIUS)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Song.objects.create(id='half-source', title='T', artist='A', playback_id='abc12')
+
+
+class VenuePlayerTests(TestCase):
+    def setUp(self):
+        self.staff = make_user('player_staff', roles.STAFF)
+        self.venue = Venue.objects.create(name='Player venue')
+        self.venue.staff.add(self.staff)
+        self.client.force_login(self.staff)
+        self.next_url = reverse('venue_player_next', args=[self.venue.slug])
+
+    def approve(self, song_id, title, playable=True):
+        song = Song.objects.create(
+            id=song_id, title=title, artist='Artist',
+            playback_provider=Song.PlaybackProvider.AUDIUS if playable else '',
+            playback_id=song_id.removeprefix('audius:') if playable else '',
+        )
+        song_request = SongRequest.objects.create(song_id=song, venue_id=self.venue)
+        update_request_status(self.venue, song_request.pk, SongRequest.APPROVED)
+        return Queue.objects.get(song_request_id=song_request)
+
+    def finished_url(self, entry):
+        return reverse('venue_player_finished', args=[self.venue.slug, entry.pk])
+
+    def status(self, entry):
+        return SongRequest.objects.get(pk=entry.song_request_id_id).status
+
+    def test_only_staff_of_the_venue_can_use_the_player(self):
+        entry = self.approve('audius:abc12', 'Playable')
+        urls = [reverse('venue_player', args=[self.venue.slug]), self.next_url]
+        self.client.logout()
+        for url in urls:
+            self.assertEqual(self.client.get(url).status_code, 302)
+        self.client.force_login(make_user('player_customer', roles.CUSTOMER))
+        for url in urls:
+            self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(make_user('other_staff', roles.STAFF))
+        for url in urls:
+            self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.post(self.finished_url(entry)).status_code, 403)
+        self.assertEqual(self.status(entry), SongRequest.APPROVED)
+
+    def test_dashboard_links_player_and_labels_sources(self):
+        self.approve('audius:abc12', 'Playable')
+        self.approve('mb-only', 'Info only', playable=False)
+        response = self.client.get(reverse('venue_staff_dashboard', args=[self.venue.slug]))
+        self.assertContains(response, reverse('venue_player', args=[self.venue.slug]))
+        self.assertContains(response, 'Plays in the venue player (Audius)')
+        self.assertContains(response, 'No playable source')
+
+    def test_opening_the_player_and_loading_a_song_do_not_change_status(self):
+        entry = self.approve('audius:abc12', 'Playable')
+        response = self.client.get(reverse('venue_player', args=[self.venue.slug]))
+        self.assertContains(response, 'Start')
+        self.assertContains(response, self.next_url)
+        data = self.client.get(self.next_url).json()
+        self.assertEqual(data['entry']['stream_url'], 'https://api.audius.co/v1/tracks/abc12/stream')
+        self.assertEqual(data['entry']['finished_url'], self.finished_url(entry))
+        self.assertEqual(self.status(entry), SongRequest.APPROVED)
+        self.assertTrue(Queue.objects.filter(pk=entry.pk).exists())
+
+    def test_next_passes_over_unplayable_songs_and_lists_them(self):
+        info_only = self.approve('mb-only', 'Info only', playable=False)
+        self.approve('audius:abc12', 'Playable')
+        data = self.client.get(self.next_url).json()
+        self.assertEqual(data['entry']['title'], 'Playable')
+        self.assertEqual(data['unplayable'], [{'entry_id': info_only.pk, 'title': 'Info only', 'artist': 'Artist'}])
+        self.assertEqual(self.status(info_only), SongRequest.APPROVED)
+
+    def test_next_follows_priority_and_excludes_failed_songs(self):
+        first = self.approve('audius:first', 'First')
+        boosted = self.approve('audius:boosted', 'Boosted')
+        set_queue_priority(self.venue, boosted.pk, 5)
+        self.assertEqual(self.client.get(self.next_url).json()['entry']['entry_id'], boosted.pk)
+        data = self.client.get(self.next_url, {'exclude': f'{boosted.pk},junk'}).json()
+        self.assertEqual(data['entry']['entry_id'], first.pk)
+        data = self.client.get(self.next_url, {'exclude': f'{boosted.pk},{first.pk}'}).json()
+        self.assertIsNone(data['entry'])
+
+    def test_finished_song_is_marked_played_and_the_queue_advances(self):
+        first = self.approve('audius:first', 'First')
+        second = self.approve('audius:second', 'Second')
+        response = self.client.post(self.finished_url(first))
+        self.assertEqual(response.json(), {'status': SongRequest.PLAYED})
+        self.assertEqual(self.status(first), SongRequest.PLAYED)
+        self.assertFalse(Queue.objects.filter(pk=first.pk).exists())
+        self.assertEqual(self.client.get(self.next_url).json()['entry']['entry_id'], second.pk)
+        self.client.post(self.finished_url(second))
+        self.assertIsNone(self.client.get(self.next_url).json()['entry'])
+
+    def test_finished_requires_post_and_a_playable_source(self):
+        playable = self.approve('audius:abc12', 'Playable')
+        info_only = self.approve('mb-only', 'Info only', playable=False)
+        self.assertEqual(self.client.get(self.finished_url(playable)).status_code, 405)
+        self.assertEqual(self.client.post(self.finished_url(info_only)).status_code, 400)
+        self.assertEqual(self.status(playable), SongRequest.APPROVED)
+        self.assertEqual(self.status(info_only), SongRequest.APPROVED)
+
+    def test_finishing_a_song_staff_already_removed_is_a_conflict(self):
+        entry = self.approve('audius:abc12', 'Playable')
+        update_request_status(self.venue, entry.song_request_id_id, SongRequest.REMOVED)
+        self.assertEqual(self.client.post(self.finished_url(entry)).status_code, 409)
+        self.assertEqual(self.status(entry), SongRequest.REMOVED)
+
+    def test_another_venue_cannot_finish_this_venues_song(self):
+        entry = self.approve('audius:abc12', 'Playable')
+        other = Venue.objects.create(name='Other player venue')
+        other.staff.add(self.staff)
+        url = reverse('venue_player_finished', args=[other.slug, entry.pk])
+        self.assertEqual(self.client.post(url).status_code, 409)
+        self.assertEqual(self.status(entry), SongRequest.APPROVED)
+
+
+class VenueDashboardOwnerControlTests(TestCase):
+    def setUp(self):
+        self.owner = make_user('dash_owner', roles.OWNER)
+        self.staff = make_user('dash_staff', roles.STAFF)
+        self.venue = Venue.objects.create(name='Dashboard venue', owner=self.owner)
+        self.venue.staff.add(self.staff)
+        self.other_owner = make_user('dash_other_owner', roles.OWNER)
+        self.other = Venue.objects.create(name='Other dashboard venue', owner=self.other_owner)
+        self.song = Song.objects.create(id='dash-song', title='Dash song', artist='Artist')
+        self.dashboard = reverse('venue_staff_dashboard', args=[self.venue.slug])
+
+    def post(self, name, data=None, *args):
+        return self.client.post(reverse(name, args=[self.venue.slug, *args]), data or {}, follow=True)
+
+    def owner_actions(self):
+        return [
+            ('venue_add_staff', {'username': 'dash_new'}, ()),
+            ('venue_remove_staff', {}, (self.staff.pk,)),
+            ('venue_music_rules', {'unknown_policy': 'ACCEPT', 'allow_explicit': 'on'}, ()),
+            ('venue_genre_rules', {'action': 'add', 'genre': 'Jazz', 'rule': 'block'}, ()),
+            ('venue_blocked_songs', {'action': 'add', 'song_id': self.song.pk}, ()),
+        ]
+
+    def test_owner_panels_are_shown_only_to_the_venue_owner(self):
+        admin = User.objects.create_superuser('dash_admin', password=PASSWORD)
+        # Request counts are shown to all staff now; owners also get the Venue settings section.
+        owner_only = ['Venue settings', 'Users &amp; Roles', 'Music rules',
+                      reverse('venue_add_staff', args=[self.venue.slug]),
+                      reverse('venue_music_rules', args=[self.venue.slug])]
+        # Having the Owner role does not make someone the owner of a venue they only staff.
+        self.venue.staff.add(self.other_owner)
+        for user, is_owner in ((self.owner, True), (admin, True), (self.staff, False), (self.other_owner, False)):
+            with self.subTest(user=user.username):
+                self.client.force_login(user)
+                page = self.client.get(self.dashboard)
+                self.assertContains(page, 'Approved queue')
+                for text in owner_only:
+                    check = self.assertContains if is_owner else self.assertNotContains
+                    check(page, text)
+                if not is_owner:
+                    self.assertNotIn('users', page.context)
+
+    def test_only_the_venue_owner_can_use_owner_actions(self):
+        make_user('dash_new', roles.CUSTOMER)
+        SongRequest.objects.create(song_id=self.song, venue_id=self.venue)
+        for user in (self.staff, self.other_owner):
+            self.client.force_login(user)
+            for name, data, args in self.owner_actions():
+                with self.subTest(user=user.username, action=name):
+                    self.assertEqual(self.post(name, data, *args).status_code, 403)
+        self.client.logout()
+        for name, data, args in self.owner_actions():
+            response = self.client.post(reverse(name, args=[self.venue.slug, *args]), data)
+            self.assertIn(reverse('login'), response['Location'])
+        self.assertEqual(list(self.venue.staff.all()), [self.staff])
+        self.assertFalse(VenueConfig.objects.exists())
+        self.assertFalse(venueGenreFilter.objects.exists())
+        self.assertFalse(VenueSongBlacklist.objects.exists())
+
+    def test_owner_actions_require_post(self):
+        self.client.force_login(self.owner)
+        for name, _, args in self.owner_actions():
+            with self.subTest(action=name):
+                self.assertEqual(self.client.get(reverse(name, args=[self.venue.slug, *args])).status_code, 405)
+
+    def test_owner_can_add_an_existing_account_as_staff(self):
+        newcomer = make_user('dash_new', roles.CUSTOMER)
+        self.client.force_login(self.owner)
+        self.post('venue_add_staff', {'username': 'dash_new'})
+        self.assertTrue(self.venue.staff.filter(pk=newcomer.pk).exists())
+        self.assertEqual(roles.get_role(newcomer), roles.STAFF)
+
+    def test_owner_cannot_add_protected_or_unknown_accounts(self):
+        elsewhere = make_user('dash_elsewhere', roles.CUSTOMER)
+        self.other.staff.add(elsewhere)
+        User.objects.create_superuser('dash_root', password=PASSWORD)
+        self.client.force_login(self.owner)
+        for username in ('nobody', 'dash_owner', 'dash_other_owner', 'dash_root', 'dash_elsewhere'):
+            with self.subTest(username=username):
+                self.post('venue_add_staff', {'username': username})
+        self.assertEqual(list(self.venue.staff.all()), [self.staff])
+        self.assertEqual(roles.get_role(self.other_owner), roles.OWNER)
+        self.assertEqual(roles.get_role(elsewhere), roles.CUSTOMER)
+
+    def test_removing_staff_ends_access_without_affecting_other_venues(self):
+        shared = make_user('dash_shared', roles.STAFF)
+        self.venue.staff.add(shared)
+        self.other.staff.add(shared)
+        self.client.force_login(self.owner)
+        self.post('venue_remove_staff', None, self.staff.pk)
+        self.post('venue_remove_staff', None, shared.pk)
+        self.assertFalse(self.venue.staff.exists())
+        self.assertEqual(roles.get_role(self.staff), roles.CUSTOMER)
+        self.assertEqual(roles.get_role(shared), roles.STAFF)
+        self.assertTrue(self.other.staff.filter(pk=shared.pk).exists())
+        self.assertEqual(self.post('venue_remove_staff', None, self.owner.pk).status_code, 403)
+
+    def test_owner_can_save_music_rules_and_bad_ranges_are_refused(self):
+        self.client.force_login(self.owner)
+        self.post('venue_music_rules', {'min_bpm': '80', 'max_bpm': '120', 'allow_explicit': 'on',
+                                        'unknown_policy': 'ACCEPT'})
+        response = self.post('venue_music_rules', {'min_bpm': '150', 'max_bpm': '90', 'unknown_policy': 'REJECT'})
+        self.assertContains(response, 'Minimum BPM cannot be higher than maximum BPM.')
+        config = VenueConfig.objects.get(venue=self.venue)
+        self.assertEqual((config.min_bpm, config.max_bpm, config.allow_explicit, config.unknown_policy),
+                         (80, 120, True, 'ACCEPT'))
+
+    def test_owner_can_manage_genre_rules(self):
+        foreign = venueGenreFilter.objects.create(venue_id=self.other, genre='Rock')
+        self.client.force_login(self.owner)
+        self.post('venue_genre_rules', {'action': 'add', 'genre': 'Jazz', 'rule': 'block'})
+        self.post('venue_genre_rules', {'action': 'add', 'genre': ' jazz ', 'rule': 'allow'})
+        rule = venueGenreFilter.objects.get(venue_id=self.venue)
+        self.assertEqual((rule.genre, rule.is_allowed), ('Jazz', True))
+        self.assertEqual(self.post('venue_genre_rules', {'action': 'remove', 'rule_id': foreign.pk}).status_code, 404)
+        self.post('venue_genre_rules', {'action': 'remove', 'rule_id': rule.pk})
+        self.assertEqual(list(venueGenreFilter.objects.all()), [foreign])
+
+    def test_owner_can_block_and_unblock_requested_songs(self):
+        unrequested = Song.objects.create(id='dash-unrequested', title='Never asked', artist='Artist')
+        SongRequest.objects.create(song_id=self.song, venue_id=self.venue)
+        self.client.force_login(self.owner)
+        self.post('venue_blocked_songs', {'action': 'add', 'song_id': unrequested.pk})
+        self.assertFalse(VenueSongBlacklist.objects.exists())
+        self.post('venue_blocked_songs', {'action': 'add', 'song_id': self.song.pk})
+        entry = VenueSongBlacklist.objects.get(venue_id=self.venue, song_id=self.song)
+        self.assertEqual(evaluate_request(self.venue, self.song).outcome, SongDecision.Outcome.REJECT)
+        self.post('venue_blocked_songs', {'action': 'remove', 'entry_id': entry.pk})
+        self.assertFalse(VenueSongBlacklist.objects.exists())
+
+
+class RuleOutcomeTests(TestCase):
+    """What guests and staff see for accepted, reviewed and declined requests."""
+
+    def setUp(self):
+        self.staff = make_user('outcome_staff', roles.STAFF)
+        self.venue = Venue.objects.create(name='Outcome venue')
+        self.venue.staff.add(self.staff)
+        VenueConfig.objects.create(venue=self.venue, min_bpm=80, max_bpm=120)
+        self.fits = self.song('fits', bpm=100)
+        self.too_fast = self.song('too-fast', bpm=160)
+        self.unverified = Song.objects.create(id='outcome-unverified', title='Unverified tune', artist='Artist')
+        self.client.get(reverse('select_venue', args=[self.venue.slug]))
+
+    def song(self, key, bpm):
+        song = Song.objects.create(id=f'outcome-{key}', title=f'{key} tune', artist='Artist')
+        SongFeatures.objects.create(song=song, source='manual-verified:test', bpm=bpm, is_explicit=False,
+                                    refreshed_at=timezone.now())
+        return song
+
+    def request(self, song):
+        return self.client.post(reverse('venue_request_song', args=[self.venue.slug, song.pk]), follow=True)
+
+    def staff_dashboard(self):
+        staff_client = self.client_class()
+        staff_client.force_login(self.staff)
+        return staff_client.get(reverse('venue_staff_dashboard', args=[self.venue.slug]))
+
+    def test_accepted_song_joins_the_queue_without_review(self):
+        self.assertContains(self.request(self.fits), 'was accepted and is in the queue')
+        song_request = SongRequest.objects.get(song_id=self.fits)
+        self.assertEqual(song_request.status, SongRequest.APPROVED)
+        self.assertTrue(Queue.objects.filter(venue_id=self.venue, song_request_id=song_request).exists())
+
+    def test_review_reasons_are_readable_for_guest_and_staff(self):
+        self.assertContains(self.request(self.unverified),
+                            'needs staff review: Explicit content not verified; Tempo (BPM) not verified')
+        self.assertEqual(SongRequest.objects.get(song_id=self.unverified).status, SongRequest.PENDING)
+        dashboard = self.staff_dashboard()
+        self.assertContains(dashboard, 'Why: Explicit content not verified; Tempo (BPM) not verified')
+        self.assertNotContains(dashboard, 'bpm_unknown')
+
+    def test_declined_request_is_kept_and_shown_to_guest_and_staff(self):
+        response = self.request(self.too_fast)
+        self.assertContains(response, "music settings: Tempo (BPM) is outside the venue&#x27;s range")
+        song_request = SongRequest.objects.get(song_id=self.too_fast)
+        self.assertEqual(song_request.status, SongRequest.REJECTED)
+        self.assertFalse(Queue.objects.filter(song_request_id=song_request).exists())
+        mine = self.client.get(reverse('venue_customer_dashboard', args=[self.venue.slug]))
+        self.assertContains(mine, 'too-fast tune')
+        self.assertContains(mine, "Declined by the venue's music rules: Tempo (BPM) is outside the venue&#x27;s range")
+        dashboard = self.staff_dashboard()
+        self.assertContains(dashboard, 'Rejected: declined automatically by music rules')
+        self.assertNotContains(dashboard, 'bpm_out_of_range')
+
+    def test_declined_request_cannot_be_approved_and_does_not_count_toward_the_limit(self):
+        self.request(self.too_fast)
+        song_request = SongRequest.objects.get(song_id=self.too_fast)
+        with self.assertRaises(ValueError):
+            update_request_status(self.venue, song_request.pk, SongRequest.APPROVED)
+        self.assertContains(self.request(self.fits), 'was accepted and is in the queue')
+
+    def test_guest_sees_why_a_request_waits_for_review(self):
+        self.request(self.unverified)
+        mine = self.client.get(reverse('venue_customer_dashboard', args=[self.venue.slug]))
+        self.assertContains(mine, 'Waiting for staff review: Explicit content not verified; Tempo (BPM) not verified')
+
+    def test_declined_requests_stay_with_their_venue(self):
+        other = Venue.objects.create(name='Other outcome venue')
+        VenueConfig.objects.create(venue=other, min_bpm=80, max_bpm=120)
+        self.client.post(reverse('venue_request_song', args=[other.slug, self.too_fast.pk]))
+        self.assertNotContains(self.staff_dashboard(), 'too-fast tune')
+
+    def test_queued_songs_count_toward_the_limit_and_cannot_be_repeated(self):
+        from core.views import MAX_PENDING_PER_PATRON
+
+        self.request(self.fits)
+        self.assertContains(self.request(self.fits), 'is already in the queue from your request')
+        for i in range(MAX_PENDING_PER_PATRON):
+            self.request(self.song(f'extra-{i}', bpm=100))
+        waiting = SongRequest.objects.filter(venue_id=self.venue, status__in=[SongRequest.PENDING, SongRequest.APPROVED])
+        self.assertEqual(waiting.count(), MAX_PENDING_PER_PATRON)
+
+    def test_my_requests_explains_whose_requests_it_shows(self):
+        mine = self.client.get(reverse('venue_customer_dashboard', args=[self.venue.slug]))
+        self.assertContains(mine, 'Shows requests sent to Outcome venue from this device.')
+
+    def test_unknown_reason_codes_fall_back_to_plain_words(self):
+        decision = SongDecision(reasons=['bpm_unknown', 'new_rule_code'])
+        self.assertEqual(decision.reason_labels, ['Tempo (BPM) not verified', 'New rule code'])
+
+
+class VenueSwitcherTests(TestCase):
+    def setUp(self):
+        self.owner = make_user('switch_owner', roles.OWNER)
+        self.first = Venue.objects.create(name='First club', owner=self.owner)
+        self.second = Venue.objects.create(name='Second club', owner=self.owner)
+        self.unrelated = Venue.objects.create(name='Unrelated club')
+
+    def dashboard(self, user, venue):
+        self.client.force_login(user)
+        return self.client.get(reverse('venue_staff_dashboard', args=[venue.slug]))
+
+    def test_owner_can_switch_between_their_venues(self):
+        response = self.dashboard(self.owner, self.first)
+        self.assertContains(response, 'Your venues:')
+        self.assertContains(response, reverse('venue_staff_dashboard', args=[self.second.slug]))
+        self.assertContains(response, '<span class="status-pill" aria-current="page">First club</span>', html=True)
+        self.assertNotContains(response, 'Unrelated club')
+
+    def test_switching_remembers_the_chosen_venue(self):
+        self.dashboard(self.owner, self.second)
+        self.assertEqual(self.client.session['venue_slug'], self.second.slug)
+
+    def test_staff_with_one_venue_sees_no_switcher(self):
+        staff = make_user('switch_staff', roles.STAFF)
+        self.first.staff.add(staff)
+        self.assertNotContains(self.dashboard(staff, self.first), 'Your venues:')
+
+
+def itunes_item(track_id=1001, **overrides):
+    """A raw iTunes Search result for a playable song unless overridden."""
+    item = {
+        'wrapperType': 'track', 'kind': 'song', 'trackId': track_id, 'trackName': 'Clean Song',
+        'artistName': 'Catalog Artist', 'collectionName': 'The Album', 'primaryGenreName': 'Pop',
+        'trackExplicitness': 'notExplicit', 'trackTimeMillis': 201500, 'releaseDate': '2020-03-27T12:00:00Z',
+        'previewUrl': f'https://audio-ssl.itunes.apple.com/itunes-assets/preview/{track_id}.m4a',
+        'artworkUrl100': 'https://is1-ssl.mzstatic.com/image/thumb/Music/art/100x100bb.jpg',
+        'trackViewUrl': f'https://music.apple.com/us/album/the-album/1?i={track_id}',
+    }
+    item.update(overrides)
+    return item
+
+
+class ITunesClientTests(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+
+    @patch('core.services.itunes.requests.get')
+    def test_keeps_playable_songs_with_their_details(self, get):
+        get.return_value.json.return_value = {'results': [
+            itunes_item(1),
+            itunes_item(2, kind='music-video'),
+            itunes_item(3, previewUrl='http://audio-ssl.itunes.apple.com/x.m4a'),
+            itunes_item(4, previewUrl='https://evil.example/itunes.apple.com/x.m4a'),
+            itunes_item(5, trackName=' '),
+            itunes_item('6'),
+            'not a song',
+        ]}
+        tracks = ITunesClient().search_tracks('song')
+        self.assertEqual([t['id'] for t in tracks], ['1'])
+        track = tracks[0]
+        self.assertEqual((track['album'], track['genre'], track['release_year'], track['duration_ms']),
+                         ('The Album', 'Pop', 2020, 201500))
+        self.assertTrue(track['artwork_url'].endswith('/300x300bb.jpg'))
+        self.assertTrue(track['store_url'].startswith('https://music.apple.com/'))
+
+    @patch('core.services.itunes.requests.get')
+    def test_repeat_searches_are_served_from_the_cache(self, get):
+        get.return_value.json.return_value = {'results': [itunes_item()]}
+        ITunesClient().search_tracks('Clean Song')
+        ITunesClient().search_tracks('  clean song ')
+        self.assertEqual(get.call_count, 1)
+
+    @patch('core.services.itunes.requests.get')
+    def test_rate_limits_and_bad_responses_raise_itunes_error(self, get):
+        get.return_value.raise_for_status.side_effect = requests.HTTPError('429')
+        with self.assertRaises(ITunesError):
+            ITunesClient().search_tracks('limited')
+        get.return_value.raise_for_status.side_effect = None
+        get.return_value.json.side_effect = ValueError('not json')
+        with self.assertRaises(ITunesError):
+            ITunesClient().search_tracks('broken')
+
+    def test_explicit_labels_map_to_rule_values(self):
+        from core.services.itunes import explicit_flag
+
+        self.assertEqual([explicit_flag(v) for v in ('explicit', 'cleaned', 'notExplicit', '')],
+                         [True, False, False, None])
+
+
+@override_settings(SEARCH_PROVIDERS=['itunes'])
+class ITunesSearchTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.venue = Venue.objects.create(name='iTunes venue')
+        self.client.get(reverse('select_venue', args=[self.venue.slug]))
+
+    def search(self, *items, q='Clean Song'):
+        with patch('core.services.itunes.requests.get') as get:
+            get.return_value.json.return_value = {'results': list(items)}
+            return self.client.get(reverse('venue_song_search', args=[self.venue.slug]), {'q': q})
+
+    def test_results_show_artwork_details_and_preview(self):
+        response = self.search(itunes_item(1001))
+        song = Song.objects.get(pk='itunes:1001')
+        self.assertEqual((song.playback_provider, song.album, song.release_year), ('itunes', 'The Album', 2020))
+        self.assertContains(response, song.preview_url)
+        self.assertContains(response, song.artwork_url)
+        self.assertContains(response, '30-sec preview')
+        self.assertContains(response, 'The Album · 2020 · 3:22')
+        self.assertNotContains(response, 'music.apple.com')
+        self.assertNotContains(response, 'Search more songs')
+
+    def test_catalog_genre_and_explicit_label_are_trusted_features(self):
+        self.search(itunes_item(1001, trackExplicitness='cleaned'))
+        features = get_song_features(Song.objects.get(pk='itunes:1001'))
+        self.assertEqual((features.source, features.genre, features.is_explicit), ('itunes', 'Pop', False))
+        self.assertEqual(evaluate_request(self.venue, features.song).outcome, SongDecision.Outcome.ACCEPT)
+
+    def test_manually_verified_details_are_not_overwritten(self):
+        song = Song.objects.create(id='itunes:1001', title='Clean Song', artist='Catalog Artist')
+        SongFeatures.objects.create(song=song, source='manual-verified:liner notes', genre='Jazz', bpm=90,
+                                    refreshed_at=timezone.now())
+        self.search(itunes_item(1001))
+        features = get_song_features(song)
+        self.assertEqual((features.source, features.genre, features.bpm), ('manual-verified:liner notes', 'Jazz', 90))
+
+    def test_blocked_genre_is_declined_and_a_fitting_song_is_queued(self):
+        venueGenreFilter.objects.create(venue_id=self.venue, genre='hip-hop/rap', is_allowed=False)
+        self.search(itunes_item(1, primaryGenreName='Hip-Hop/Rap'), itunes_item(2, trackName='Pop Song'))
+        declined = self.client.post(reverse('venue_request_song', args=[self.venue.slug, 'itunes:1']), follow=True)
+        self.assertContains(declined, "Genre isn&#x27;t allowed here")
+        self.client.post(reverse('venue_request_song', args=[self.venue.slug, 'itunes:2']))
+        self.assertEqual(SongRequest.objects.get(song_id='itunes:1').status, SongRequest.REJECTED)
+        self.assertTrue(Queue.objects.filter(song_request_id__song_id='itunes:2').exists())
+
+    def test_songs_from_switched_off_providers_are_hidden(self):
+        Song.objects.create(id='mb-clean', title='Clean Song', artist='Old MusicBrainz Row')
+        response = self.search()
+        self.assertNotContains(response, 'Old MusicBrainz Row')
+
+    def test_unreachable_catalog_shows_a_notice_and_saved_songs(self):
+        self.search(itunes_item(1001))
+        cache.clear()
+        with patch('core.services.itunes.requests.get', side_effect=requests.ConnectionError()):
+            response = self.client.get(reverse('venue_song_search', args=[self.venue.slug]), {'q': 'Clean Song'})
+        self.assertContains(response, 'Playable song search is temporarily unavailable')
+        self.assertContains(response, 'Clean Song')
+
+    def test_player_receives_artwork_and_preview_details(self):
+        staff = make_user('itunes_staff', roles.STAFF)
+        self.venue.staff.add(staff)
+        self.search(itunes_item(1001))
+        self.client.post(reverse('venue_request_song', args=[self.venue.slug, 'itunes:1001']))
+        self.client.force_login(staff)
+        entry = self.client.get(reverse('venue_player_next', args=[self.venue.slug])).json()['entry']
+        song = Song.objects.get(pk='itunes:1001')
+        self.assertEqual(entry['stream_url'], song.preview_url)
+        self.assertEqual((entry['artwork_url'], entry['album'], entry['is_preview']), (song.artwork_url, 'The Album', True))
+        self.assertEqual(self.client.post(entry['finished_url']).json(), {'status': SongRequest.PLAYED})
+
+
+class VenueDashboardLayoutTests(TestCase):
+    def setUp(self):
+        self.staff = make_user('layout_staff', roles.STAFF)
+        self.venue = Venue.objects.create(name='Layout venue')
+        self.venue.staff.add(self.staff)
+        self.client.force_login(self.staff)
+        self.url = reverse('venue_staff_dashboard', args=[self.venue.slug])
+        self.status_url = reverse('venue_dashboard_status', args=[self.venue.slug])
+
+    def make_request(self, key, status=SongRequest.PENDING):
+        song = Song.objects.create(id=f'layout-{key}', title=f'{key} tune', artist='Artist')
+        song_request = SongRequest.objects.create(song_id=song, venue_id=self.venue)
+        if status == SongRequest.APPROVED:
+            update_request_status(self.venue, song_request.pk, SongRequest.APPROVED)
+        return song_request
+
+    def test_pending_requests_are_listed_oldest_first_with_counts(self):
+        self.make_request('first')
+        self.make_request('second')
+        self.make_request('queued', SongRequest.APPROVED)
+        response = self.client.get(self.url)
+        self.assertEqual([r.song_id.title for r in response.context['needs_review']], ['first tune', 'second tune'])
+        self.assertEqual(response.context['counts'][SongRequest.PENDING], 2)
+        self.assertContains(response, 'Up next')
+        self.assertContains(response, 'Pause new requests')
+
+    def test_empty_dashboard_has_friendly_empty_states(self):
+        response = self.client.get(self.url)
+        self.assertContains(response, 'All caught up')
+        self.assertContains(response, 'The queue is empty')
+
+    def test_status_signature_changes_when_requests_or_queue_change(self):
+        first = self.client.get(self.status_url).json()['signature']
+        song_request = self.make_request('new')
+        second = self.client.get(self.status_url).json()['signature']
+        update_request_status(self.venue, song_request.pk, SongRequest.APPROVED)
+        third = self.client.get(self.status_url).json()['signature']
+        self.assertEqual(len({first, second, third}), 3)
+        self.assertEqual(self.client.get(self.url).context['signature'], third)
+
+    def test_status_endpoint_is_limited_to_the_venue_team(self):
+        self.client.force_login(make_user('layout_outsider', roles.STAFF))
+        self.assertEqual(self.client.get(self.status_url).status_code, 403)

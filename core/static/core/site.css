@@ -623,8 +623,7 @@ form {  /* override user agent stylesheet */
 table {
     width: 100%;
     border-collapse: collapse;
-    text-align: left;
-    white-space: nowrap
+    text-align: left
 }
 
 th {
@@ -639,11 +638,50 @@ td {
     padding: 15px 14px;
     border-top: 1px solid var(--metric-border);
     color: var(--text-mid);
+    overflow-wrap: break-word;
 }
 
 .bold-cell {
     font-weight: 700;
     color: var(--text);
+}
+
+/* Long titles and artist names wrap so tables stay inside their panel. */
+.bold-cell,
+.artist-cell {
+    overflow-wrap: anywhere;
+}
+
+.table-scroll .action-form {
+    flex-wrap: wrap;
+}
+
+.table-scroll .btn {
+    white-space: nowrap;
+}
+
+/* On narrow screens each request becomes a stacked block. */
+@media(max-width:700px) {
+    .requests-table,
+    .requests-table tbody,
+    .requests-table tr,
+    .requests-table td {
+        display: block;
+    }
+
+    .requests-table thead {
+        display: none;
+    }
+
+    .requests-table tr {
+        padding: 12px 0;
+        border-top: 1px solid var(--metric-border);
+    }
+
+    .requests-table td {
+        padding: 4px 0;
+        border-top: 0;
+    }
 }
 
 .status-pill {
@@ -778,6 +816,58 @@ td {
     }
 }
 
+/* Owner settings on the venue dashboard */
+.settings-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 14px;
+    margin: 18px 0 8px
+}
+
+.settings-form label {
+    display: grid;
+    gap: 7px;
+    min-width: 0;
+    max-width: 100%;
+    font-weight: 700;
+    font-size: 13px
+}
+
+.settings-form input,
+.settings-form select {
+    max-width: 100%;
+    min-height: 40px;
+    border: 1px solid var(--metric-border);
+    background: var(--bg);
+    color: var(--text);
+    border-radius: 12px;
+    padding: 8px 12px
+}
+
+.settings-form .checkbox-label {
+    display: flex;
+    align-items: center;
+    min-height: 40px
+}
+
+.settings-form input[type="checkbox"] {
+    min-height: 0
+}
+
+.rule-item {
+    margin-top: 10px
+}
+
+.dashboard-panel h3 {
+    margin: 28px 0 6px
+}
+
+/* Classes such as .btn set display, which would otherwise override the hidden attribute. */
+[hidden] {
+    display: none !important
+}
+
 /* 2026 demo additions */
 .brand img {
     width: 46px;
@@ -844,6 +934,20 @@ td {
     font-size: 12px
 }
 
+/* Small labels beside a song title, such as E (explicit) and Playable. */
+.badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 2px 8px;
+    border: 1px solid var(--status-pill-border);
+    border-radius: 999px;
+    background: var(--status-pill-bg);
+    color: var(--song-icon-text);
+    font-size: 11px;
+    font-weight: 600;
+    vertical-align: middle
+}
+
 .muted-link {
     color: var(--green);
     text-decoration: underline;
@@ -902,3 +1006,321 @@ td {
     font-size: 22px
 }
 
+
+/* Venue switcher on the venue dashboard for accounts that manage several venues. */
+.venue-switcher {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px
+}
+
+/* ---- Venue dashboard, catalog results and player artwork ---- */
+.dash-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-top: 18px
+}
+
+.availability-form {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px
+}
+
+.chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 6px 0 0
+}
+
+.chip {
+    display: inline-block;
+    padding: 3px 10px;
+    border: 1px solid var(--metric-border);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--text-mid);
+    font-size: 12px;
+    font-weight: 600
+}
+
+.chip-good {
+    border-color: var(--status-pill-border);
+    background: var(--status-pill-bg);
+    color: var(--song-icon-text)
+}
+
+.chip-warn {
+    border-color: #8a5a3c;
+    background: #3d2a1f;
+    color: var(--bottom-tag)
+}
+
+.refresh-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0 0 18px;
+    padding: 12px 16px;
+    border: 1px solid var(--status-pill-border);
+    border-radius: 12px;
+    background: var(--status-pill-bg)
+}
+
+.refresh-banner[hidden] {
+    display: none
+}
+
+.stat-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 20px
+}
+
+.stat-card {
+    display: block;
+    padding: 16px 18px;
+    border: 1px solid var(--metric-border);
+    border-radius: 14px;
+    background: var(--metric-bg);
+    color: var(--text);
+    text-decoration: none
+}
+
+.stat-card strong {
+    display: block;
+    font-size: 28px;
+    line-height: 1.1
+}
+
+.stat-card span {
+    color: var(--text-muted);
+    font-size: 14px
+}
+
+.stat-card:hover,
+.stat-card:focus-visible {
+    border-color: var(--green)
+}
+
+.stat-attention {
+    border-color: var(--yellow)
+}
+
+.stat-attention strong {
+    color: var(--yellow)
+}
+
+.dash-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 20px
+}
+
+.dash-grid > .dashboard-panel {
+    margin: 0
+}
+
+.song-artwork {
+    flex-shrink: 0;
+    width: 64px;
+    height: 64px;
+    border-radius: 10px;
+    background: var(--panel);
+    object-fit: cover
+}
+
+.song-artwork.small {
+    width: 48px;
+    height: 48px
+}
+
+.song-artwork.large {
+    width: 120px;
+    height: 120px;
+    border-radius: 14px
+}
+
+.song-artwork[hidden] {
+    display: none
+}
+
+.review-card,
+.queue-item,
+.song-result {
+    align-items: flex-start
+}
+
+.review-card {
+    margin-bottom: 12px
+}
+
+.review-actions {
+    display: flex;
+    gap: 8px;
+    margin-left: auto
+}
+
+/* Give song details room; actions wrap below them on narrow screens. */
+.review-card .song-info,
+.queue-item .song-info,
+.song-result .song-info {
+    flex: 1 1 200px
+}
+
+.why {
+    color: var(--text-mid);
+    font-size: 14px
+}
+
+.song-info audio {
+    display: block;
+    width: 100%;
+    max-width: 320px;
+    margin-top: 8px
+}
+
+.queue-list {
+    display: grid;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    list-style: none
+}
+
+.queue-item.is-next {
+    border-color: var(--green)
+}
+
+.queue-pos {
+    display: grid;
+    place-items: center;
+    min-width: 30px;
+    height: 30px;
+    border: 1px solid var(--metric-border);
+    border-radius: 50%;
+    background: var(--panel);
+    font-size: 14px;
+    font-weight: 800
+}
+
+.queue-actions,
+.song-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+    margin-left: auto
+}
+
+.icon-btn {
+    width: 36px;
+    height: 36px;
+    border: 1px solid var(--btn-secondary-border);
+    border-radius: 10px;
+    background: var(--nav-button-bg);
+    color: var(--text);
+    font-size: 16px;
+    cursor: pointer
+}
+
+.icon-btn:hover,
+.icon-btn:focus-visible {
+    border-color: var(--green)
+}
+
+.icon-btn.danger {
+    border-color: #7a4a43;
+    background: #4a2c29;
+    color: #ffd4cd
+}
+
+.more-actions summary {
+    color: var(--text-muted);
+    font-size: 14px;
+    text-align: right;
+    cursor: pointer
+}
+
+.more-actions[open] {
+    display: grid;
+    justify-items: end;
+    gap: 8px
+}
+
+.more-actions input[type=number] {
+    width: 70px
+}
+
+.history summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 12px;
+    list-style: none;
+    cursor: pointer
+}
+
+.history summary h2 {
+    margin: 0
+}
+
+.status-pill.status-played {
+    border-color: #3f6f8a;
+    background: #1f3a4a;
+    color: #cfe8f5
+}
+
+.status-pill.status-rejected {
+    border-color: #7a4a43;
+    background: #4a2c29;
+    color: #ffd4cd
+}
+
+.status-pill.status-removed {
+    background: var(--panel);
+    color: var(--text-muted)
+}
+
+.section-divider {
+    margin: 40px 0 0
+}
+
+.empty-state.compact {
+    padding: 24px 12px
+}
+
+@media (max-width: 900px) {
+    .dash-grid {
+        grid-template-columns: 1fr
+    }
+
+    .stat-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr))
+    }
+}
+
+@media (max-width: 500px) {
+    .queue-actions,
+    .song-actions {
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+        width: 100%;
+        margin-left: 0
+    }
+
+    .more-actions[open] {
+        justify-items: start
+    }
+}

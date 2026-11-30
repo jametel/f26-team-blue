@@ -1,0 +1,31 @@
+<section class="panel dashboard-panel">
+    <div class="panel-heading">
+        <div>
+            <h2>Requests Overview <span class="badge">Owner only</span></h2>
+            <p class="muted">A snapshot of your music requests.</p>
+        </div>
+    </div>
+
+    <div class="dashboard-metrics">
+        <div class="metric">
+            <strong>{{ total_requests }}</strong>
+            <span>Total Requests</span>
+        </div>
+        <div class="metric">
+            <strong>{{ status_counts.PENDING|default:0 }}</strong>
+            <span>Pending</span>
+        </div>
+        <div class="metric">
+            <strong>{{ status_counts.APPROVED|default:0 }}</strong>
+            <span>Approved</span>
+        </div>
+        <div class="metric">
+            <strong>{{ status_counts.PLAYED|default:0 }}</strong>
+            <span>Played</span>
+        </div>
+        <div class="metric">
+            <strong>{{ status_counts.REJECTED|default:0 }}</strong>
+            <span>Rejected</span>
+        </div>
+    </div>
+</section>

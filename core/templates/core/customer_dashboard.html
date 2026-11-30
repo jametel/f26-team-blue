@@ -11,6 +11,7 @@
     <h1>My <span class="gradient-text">Requests.</span></h1>
 
     <p>Keep track of your requested songs and their status.</p>
+    <p class="muted">Shows requests sent to {{ current_venue.name }} from this device{% if user.is_authenticated %} or while logged in as {{ user.username }}{% endif %}. Requests made on another phone or at another venue appear there instead.</p>
 </section>
 
 <section class="panel dashboard-panel">
@@ -35,11 +36,22 @@
 
         <div class="song-item">
 
-            <div class="song-icon">♫</div>
+            {% if r.song_id.artwork_url %}
+                <img class="song-artwork" src="{{ r.song_id.artwork_url }}" alt="" loading="lazy" width="64" height="64">
+            {% else %}
+                <div class="song-icon">♫</div>
+            {% endif %}
 
             <div class="song-info">
                 <h3>{{ r.song_id.title }}</h3>
                 <p>{{ r.song_id.artist }}</p>
+                {% with decision=r.vibe_decisions.0 %}
+                    {% if r.status == "REJECTED" and decision.outcome == "REJECT" %}
+                        <p class="muted">Declined by the venue's music rules: {{ decision.reason_labels|join:"; " }}</p>
+                    {% elif r.status == "PENDING" and decision.reasons %}
+                        <p class="muted">Waiting for staff review: {{ decision.reason_labels|join:"; " }}</p>
+                    {% endif %}
+                {% endwith %}
             </div>
 
             <span class="status-pill">

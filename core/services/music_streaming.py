@@ -155,6 +155,11 @@ class SpotifyClient:
 
         return {
             **mb_song,  # Preserves id, title, artist, genre, BPM, vibe_characteristics, is_explicit
+            "matched_title": spotify_track.get("name", ""),
+            "matched_artists": ", ".join(
+                artist.get("name", "") for artist in spotify_track.get("artists", [])
+                if isinstance(artist, dict) and artist.get("name")
+            ),
             "spotify_id": spotify_track["id"],
             "spotify_uri": spotify_track["uri"],
             "duration_ms": spotify_track.get("duration_ms"),
