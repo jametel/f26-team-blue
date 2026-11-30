@@ -84,7 +84,16 @@ class SongSignalAdmin(admin.ModelAdmin):
     list_display = ('song', 'source', 'measured_at')
 
     def save_model(self, request, obj, form, change):
-        obj.source = 'manual-verified:' + form.cleaned_data['evidence_source'].strip()
+        source = 'manual-verified:' + form.cleaned_data['evidence_source'].strip()
+        # Verifying a catalog or audio value adds a manual row beside it instead of
+        # converting the automatic row, and re-verifying with the same evidence
+        # updates that manual row instead of breaking the one-row-per-source rule.
+        existing = SongSignal.objects.filter(song=obj.song, name=obj.name, source=source).exclude(pk=obj.pk).first()
+        if existing is not None:
+            obj.pk, obj._state.adding = existing.pk, False
+        elif change and not obj.source.startswith('manual-verified:'):
+            obj.pk, obj._state.adding = None, True
+        obj.source = source
         obj.measured_at = timezone.now()
         super().save_model(request, obj, form, change)
 admin.site.register(SongRequest)

@@ -37,6 +37,7 @@ class VenueVibeForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.initial['mood_weights'] = self.initial.get('moods', {})
+        self.fields['autofill_count'].required = False
 
     def clean_mood_weights(self):
         weights = self.cleaned_data['mood_weights'] or {}
@@ -47,18 +48,24 @@ class VenueVibeForm(forms.ModelForm):
             raise forms.ValidationError('Invalid mood weights.')
         return weights
 
+    def preset_data(self):
+        """Preset values for the dashboard script that fills the form when a preset is picked."""
+        return {name: VenueVibe.preset_values(name) for name in VenueVibe.PRESETS}
+
     learning_mode = forms.ChoiceField(choices=VenueVibe._meta.get_field('learning_mode').choices, required=False)
 
     class Meta:
         model = VenueVibe
         fields = ('preset', 'min_bpm', 'max_bpm', 'half_time_counts', 'min_energy', 'max_energy',
-                  'strictness', 'accept_threshold', 'reject_threshold', 'min_coverage', 'mood_weights', 'moods', 'learning_mode')
+                  'strictness', 'accept_threshold', 'reject_threshold', 'min_coverage', 'mood_weights', 'moods', 'learning_mode',
+                  'autofill_count')
         labels = {
             'min_bpm': 'Minimum tempo (BPM)', 'max_bpm': 'Maximum tempo (BPM)',
             'min_energy': 'Minimum energy', 'max_energy': 'Maximum energy',
             'half_time_counts': 'Try half and double tempo',
             'accept_threshold': 'Accept at or above', 'reject_threshold': 'Decline below',
             'min_coverage': 'Minimum coverage',
+            'autofill_count': 'Recommended songs to keep queued (0-3)',
         }
 
     def clean(self):
@@ -72,6 +79,8 @@ class VenueVibeForm(forms.ModelForm):
             data['moods'] = {tag: weights.get(tag, self.instance.moods.get(tag, 1)) for tag in data['moods']}
         if not data.get('learning_mode'):
             data['learning_mode'] = self.instance.learning_mode
+        if data.get('autofill_count') is None:
+            data['autofill_count'] = self.instance.autofill_count
         defaults = VenueVibe.THRESHOLDS.get(data.get('strictness'), VenueVibe.THRESHOLDS['balanced'])
         accept, reject = data.get('accept_threshold'), data.get('reject_threshold')
         if (defaults[1] if reject is None else reject) >= (defaults[0] if accept is None else accept):

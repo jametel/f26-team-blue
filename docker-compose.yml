@@ -2,7 +2,7 @@ services:
   web:
     build: .
     command: >
-      sh -c "python manage.py migrate && python manage.py analyze_songs --warm-up && exec python manage.py runserver 0.0.0.0:8000"
+      sh -c "python manage.py migrate && exec python manage.py runserver 0.0.0.0:8000"
 
     # WEB_PORT is read from .env (git-ignored, per-machine). Defaults to 8000
     # so the standard port works for everyone; set WEB_PORT in your local .env
@@ -18,6 +18,8 @@ services:
     # connects to the db service. (Local direct runs keep using localhost.)
     environment:
       DB_HOST: db
+      # Warms audio analysis inside the server process (core/apps.py).
+      VIBE_WARM_UP: "1"
     depends_on:
       - db
 

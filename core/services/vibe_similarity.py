@@ -22,7 +22,10 @@ def model_components(vibe, song, profile):
         pairs = [(profile[f'mood_{tag}'], weight) for tag, weight in vibe.moods.items()
                  if f'mood_{tag}' in profile and weight > 0]
         confidence = sum(item.confidence * weight for item, weight in pairs) / (sum(vibe.moods.values()) or 1)
-        fit = cosine([item.value_num for item, _ in pairs], [weight for _, weight in pairs]) if pairs else None
+        # How strongly the song carries the venue's moods, weighted by their importance.
+        # (Cosine would ignore strength: a single mood would always score 1.)
+        total = sum(weight for _, weight in pairs)
+        fit = sum(item.value_num * weight for item, weight in pairs) / total if pairs else None
         components['mood'] = dict(value=fit, fit=fit, confidence=confidence, source=MODEL_SOURCE)
     refs = dict(vibe.venue.vibe_references.values_list('song_id', 'kind'))
     if refs:
@@ -30,11 +33,15 @@ def model_components(vibe, song, profile):
                        .values_list('song_id', 'vector'))
         target = vectors.get(song.pk)
         fit = None
-        if target and any(key in vectors for key in refs):
-            positive = max((max(0, cosine(target, vector)) for key, vector in vectors.items()
-                            if refs.get(key) == 'reference'), default=0)
-            negative = max((max(0, cosine(target, vector)) for key, vector in vectors.items()
-                            if refs.get(key) == 'never'), default=0)
-            fit = (.5 + .5 * (positive - negative)) if negative else positive
+        if target:
+            positives = [max(0, cosine(target, vector)) for key, vector in vectors.items() if refs.get(key) == 'reference']
+            negatives = [max(0, cosine(target, vector)) for key, vector in vectors.items() if refs.get(key) == 'never']
+            # Which kinds exist decides the formula, never the size of a similarity.
+            if positives and negatives:
+                fit = .5 + .5 * (max(positives) - max(negatives))
+            elif positives:
+                fit = max(positives)
+            elif negatives:
+                fit = 1 - max(negatives)
         components['similarity'] = dict(value=fit, fit=fit, confidence=.65 if fit is not None else 0, source=MODEL_SOURCE)
     return components

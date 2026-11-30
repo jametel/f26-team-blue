@@ -1333,3 +1333,29 @@ td {
         justify-items: start
     }
 }
+
+/* Vibe settings: preset summary and mood checkboxes in a row */
+.vibe-preset-summary {
+    color: var(--song-icon-text);
+    font-weight: 600
+}
+
+.mood-choices {
+    border: 1px solid var(--metric-border);
+    border-radius: 12px;
+    padding: 10px 14px;
+    flex-basis: 100%
+}
+
+.mood-choices > div {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px
+}
+
+.mood-choices label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600
+}

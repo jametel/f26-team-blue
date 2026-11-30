@@ -78,7 +78,7 @@
     </form>
 
     <h3>Genres</h3>
-    <p class="muted">Blocked genres are always rejected. If any genre is allowed, other genres are rejected. Enter a catalog genre such as Hip-Hop/Rap or a family such as hip-hop or electronic.</p>
+    <p class="muted">Blocked genres are always rejected. If any genre is allowed, other genres are rejected. Enter a catalog genre exactly, such as Hip-Hop/Rap, or a whole family with the family: prefix, such as family:electronic (Electronic, Dance, House and Techno).</p>
     {% for rule in genre_rules %}
         <div class="song-item rule-item">
             <div class="song-info"><strong>{{ rule.genre }}</strong><p>{% if rule.is_allowed %}Allowed{% else %}Blocked{% endif %}</p></div>
@@ -96,7 +96,7 @@
         <label>Genre <input type="text" name="genre" maxlength="100" required list="catalog-genres"></label>
         {# Apple Music genre names, as iTunes search results report them. #}
         <datalist id="catalog-genres">
-            <option value="hip-hop"><option value="r&amp;b"><option value="electronic"><option value="children">
+            <option value="family:hip-hop"><option value="family:r&amp;b"><option value="family:electronic"><option value="family:pop"><option value="family:rock"><option value="family:children">
             <option value="Alternative"><option value="Blues"><option value="Children's Music">
             <option value="Christian &amp; Gospel"><option value="Classical"><option value="Country">
             <option value="Dance"><option value="Electronic"><option value="Hip-Hop/Rap">
