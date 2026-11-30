@@ -9,7 +9,7 @@ from core.models import SongSignal
 from core.services.genres import genre_family
 from core.services.audio_model import MODEL_SOURCE
 
-ANALYZER_VERSION = 'librosa:1.0.1/rhythmiq:1'
+ANALYZER_VERSION = 'librosa:1.0.1/rhythmiq:2'
 AUDIO_NAMES = ('tempo', 'energy', 'loudness_db', 'beat_strength')
 CATALOG_NAMES = ('genre', 'genre_family', 'explicit')
 

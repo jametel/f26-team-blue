@@ -83,6 +83,7 @@ def decode_preview(content):
 def analyze_samples(samples):
     import librosa
     import numpy as np
+    from scipy.signal import find_peaks
 
     rms = float(np.sqrt(np.mean(np.square(samples))))
     loudness = float(max(-80, 20 * np.log10(max(rms, 1e-4))))
@@ -91,17 +92,24 @@ def analyze_samples(samples):
 
     hop = 256
     onset = librosa.onset.onset_strength(y=samples, sr=SAMPLE_RATE, hop_length=hop)
-    tempo, beats = librosa.beat.beat_track(onset_envelope=onset, sr=SAMPLE_RATE, hop_length=hop)
-    tempo = float(np.asarray(tempo).item())
+    tempo = float(librosa.feature.tempo(onset_envelope=onset, sr=SAMPLE_RATE, hop_length=hop)[0])
     beat_strength = float(np.clip(np.percentile(onset, 95) / 12, 0, 1))
-    beat_times = np.diff(beats)
-    consistency = max(0, 1 - float(np.std(beat_times) / np.mean(beat_times))) if beat_times.size else 0
-    confidence = min(.9, consistency * min(1, len(beats) / 8) * (.55 + .35 * beat_strength))
-    if not 30 <= tempo <= 250 or confidence < .2:
+    peaks, _ = find_peaks(onset, distance=round(.09 * SAMPLE_RATE / hop),
+                          prominence=max(.1, float(np.percentile(onset, 95)) * .15))
+    confidence = 0
+    if 30 <= tempo <= 250 and len(peaks) >= 3:
+        # Assess periodicity directly. Beat tracking's dynamic-programming gufuncs
+        # can fail during Numba warm-up on Python 3.14.
+        lag = round(60 * SAMPLE_RATE / (tempo * hop))
+        correlation = librosa.autocorrelate(onset - np.mean(onset), max_size=lag + 3)
+        if correlation[0] > 0 and len(correlation) > lag:
+            periodicity = max(0, np.max(correlation[max(1, lag - 2):lag + 3]) / correlation[0])
+            confidence = float(min(.9, periodicity * min(1, len(peaks) / 8) * (.7 + .25 * beat_strength)))
+    if confidence < .2:
         tempo, confidence = None, 0
     options = (tempo / 2, tempo * 2) if tempo else ()
     brightness = float(np.mean(librosa.feature.spectral_centroid(y=samples, sr=SAMPLE_RATE)) / (SAMPLE_RATE / 2))
-    onset_rate = len(librosa.onset.onset_detect(onset_envelope=onset, sr=SAMPLE_RATE, hop_length=hop))
+    onset_rate = len(peaks)
     onset_rate /= max(len(samples) / SAMPLE_RATE, 1)
     energy = .65 * np.clip((loudness + 60) / 60, 0, 1) + .20 * min(onset_rate / 5, 1) + .15 * brightness
     return AudioFeatures(tempo, confidence, options, float(energy), loudness, beat_strength)
