@@ -12,6 +12,16 @@ def cosine(left, right):
     return max(-1, min(1, sum(x*y for x, y in zip(left, right)) / scale))
 
 
+# CLAP cosine between two songs: about .3 for unrelated tracks, .6-.9 for the same
+# artist or style. Map that band onto 0-1 so an unrelated song doesn't look half similar.
+SIMILAR_FLOOR = .25
+SIMILAR_CEILING = .75
+
+
+def closeness(left, right):
+    return max(0, min(1, (cosine(left, right) - SIMILAR_FLOOR) / (SIMILAR_CEILING - SIMILAR_FLOOR)))
+
+
 def model_components(vibe, song, profile):
     from django.conf import settings
 
@@ -34,8 +44,8 @@ def model_components(vibe, song, profile):
         target = vectors.get(song.pk)
         fit = None
         if target:
-            positives = [max(0, cosine(target, vector)) for key, vector in vectors.items() if refs.get(key) == 'reference']
-            negatives = [max(0, cosine(target, vector)) for key, vector in vectors.items() if refs.get(key) == 'never']
+            positives = [closeness(target, vector) for key, vector in vectors.items() if refs.get(key) == 'reference']
+            negatives = [closeness(target, vector) for key, vector in vectors.items() if refs.get(key) == 'never']
             # Which kinds exist decides the formula, never the size of a similarity.
             if positives and negatives:
                 fit = .5 + .5 * (max(positives) - max(negatives))
