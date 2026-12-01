@@ -2327,6 +2327,42 @@ class VibeWorkerTests(TransactionTestCase):
         self.assertEqual(resolve_profile(song)['mood_chill'].value_num, .6)
         self.assertIsNone(claim_job())
 
+    def test_songs_done_by_the_retired_model_are_queued_again(self):
+        from core.models import SongMoodJob
+        from core.services.audio_model import MODEL_SOURCE
+        from core.services.vibe_worker import queue_mood_analysis
+
+        song = Song.objects.create(id='itunes:11', title='Preview', artist='Artist',
+                                   playback_provider='itunes', playback_id='11',
+                                   preview_url='https://audio.itunes.apple.com/11.m4a')
+        SongMoodJob.objects.create(song=song, model='clap:larger_clap_music/rhythmiq:1', status='done')
+        queue_mood_analysis(song)
+        self.assertEqual(SongMoodJob.objects.get(song=song, model=MODEL_SOURCE).status, 'pending')
+
+
+class AudioModelMoodTests(TestCase):
+    def setUp(self):
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            self.skipTest('torch is only installed in the mood worker image')
+
+    def test_each_mood_compares_its_two_descriptions(self):
+        import torch
+        from core.services.audio_model import MOODS, mood_scores
+
+        audio = torch.tensor([1.0, 0.0])
+        rows = []
+        for tag in MOODS:
+            # chill matches its "yes" text, every other mood matches its "no" text.
+            rows += [[1.0, 0.0], [0.0, 1.0]] if tag == 'chill' else [[0.0, 1.0], [1.0, 0.0]]
+        moods = mood_scores(audio, torch.tensor(rows), scale=20)
+        self.assertEqual(set(moods), set(MOODS))
+        self.assertGreater(moods['chill'], .99)
+        self.assertLess(moods['party'], .01)
+        neutral = mood_scores(audio, torch.zeros(len(MOODS) * 2, 2), scale=20)
+        self.assertEqual(set(neutral.values()), {.5})
+
 
 class VibeCatalogAndBackfillTests(TestCase):
     def test_registered_adapter_can_supply_catalog_facts(self):
@@ -2453,10 +2489,37 @@ class ReviewFixTests(TestCase):
     def test_mood_fit_reflects_how_strongly_the_song_has_the_mood(self):
         from core.services.vibe_similarity import model_components
 
+        from core.services.audio_model import MODEL_SOURCE
+
         vibe = VenueVibe.objects.create(venue=self.venue, moods={'chill': 1})
-        write_signal(self.song, 'mood_chill', 'clap:larger_clap_music/rhythmiq:1', number=.03, confidence=.65)
+        write_signal(self.song, 'mood_chill', MODEL_SOURCE, number=.03, confidence=.65)
         fit = model_components(vibe, self.song, resolve_profile(self.song))['mood']['fit']
         self.assertAlmostEqual(fit, .03)
+
+    def test_moods_from_the_retired_clap_model_are_ignored(self):
+        # laion/larger_clap_music gave every song about .5 for every mood.
+        write_signal(self.song, 'mood_chill', 'clap:larger_clap_music/rhythmiq:1', number=.5, confidence=.65)
+        self.assertNotIn('mood_chill', resolve_profile(self.song))
+
+    @override_settings(VIBE_MOOD_ENABLED=True)
+    def test_similarity_treats_typical_unrelated_songs_as_not_similar(self):
+        from core.models import SongEmbedding, VenueReferenceSong
+        from core.services.audio_model import MODEL_SOURCE
+        from core.services.vibe_similarity import SIMILAR_CEILING, SIMILAR_FLOOR, model_components
+
+        reference = Song.objects.create(id='itunes:9003', title='Reference', artist='Artist')
+        VenueReferenceSong.objects.create(venue=self.venue, song=reference, kind='reference')
+        SongEmbedding.objects.create(song=reference, model=MODEL_SOURCE, vector=[1] + [0] * 511)
+        vibe = VenueVibe.objects.create(venue=self.venue)
+
+        def fit_at(cos):
+            vector = [cos, (1 - cos * cos) ** .5] + [0] * 510
+            SongEmbedding.objects.update_or_create(song=self.song, model=MODEL_SOURCE, defaults={'vector': vector})
+            return model_components(vibe, self.song, {})['similarity']['fit']
+
+        self.assertEqual(fit_at(SIMILAR_FLOOR - .05), 0)
+        self.assertAlmostEqual(fit_at((SIMILAR_FLOOR + SIMILAR_CEILING) / 2), .5)
+        self.assertEqual(fit_at(.95), 1)
 
     @override_settings(VIBE_MOOD_ENABLED=True)
     def test_unlike_every_never_play_song_scores_well(self):
