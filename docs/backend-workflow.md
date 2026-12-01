@@ -43,6 +43,8 @@ docker compose exec web python manage.py prefetch_vibe_songs --venue <venue-slug
 
 The standard demo uses tempo and energy. To add mood tags and reference similarity, set `VIBE_MOOD_ENABLED=1` in the Compose `.env` and run `docker compose --profile mood up --build -d`. CLAP model weights download into a named volume on the first job. The worker claims jobs from PostgreSQL, and previews are analyzed without delaying guest requests. Use **Moods** and **Reference songs** to opt a venue's scoring into those components.
 
+The worker uses `laion/larger_clap_music_and_speech` (pinned revision, about 0.7 GB in the `vibe_model_cache` volume). It replaced `laion/larger_clap_music`, whose published weights give every song the same mood scores. Each mood is scored by comparing two descriptions (for example "calm, relaxed, chill music" against "intense, energetic music"), so values run from 0 to 1. Reference similarity treats a CLAP cosine of 0.25 or less as not similar and 0.75 or more as very similar. Results from the old model are ignored, and every song is queued again under the new model the next time it is scored. Measured on a 32-core machine: about 0.7 s and 440 MiB per song, 64 songs in under a minute.
+
 
 Owners and assigned staff can enable or disable new requests from the venue dashboard. Request submission uses the venue's database lock to enforce the duplicate check and the limit of five songs per guest that are pending or waiting in the queue during concurrent submissions.
 

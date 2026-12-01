@@ -60,14 +60,14 @@ def download_preview(url, deadline):
     return bytes(content)
 
 
-def decode_preview(content):
+def decode_preview(content, rate=SAMPLE_RATE):
     import av
     import numpy as np
 
     samples = []
-    remaining = 30 * SAMPLE_RATE
+    remaining = 30 * rate
     with av.open(BytesIO(content), format='mov') as container:
-        resampler = av.AudioResampler(format='flt', layout='mono', rate=SAMPLE_RATE)
+        resampler = av.AudioResampler(format='flt', layout='mono', rate=rate)
         for frame in container.decode(audio=0):
             for part in resampler.resample(frame):
                 data = part.to_ndarray().ravel()[:remaining]
