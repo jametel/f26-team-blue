@@ -1,0 +1,95 @@
+diff --git a/.gitignore b/.gitignore
+index 6601e3f..3d774e2 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -17,3 +17,6 @@
+ !.env.example
+ .DS_Store
+ Thumbs.db
++
++# collectstatic output
++staticfiles/
+diff --git a/Dockerfile b/Dockerfile
+index 2474099..ab8f4a8 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -1,5 +1,6 @@
+ FROM python:3.14-slim
+ 
++ENV PYTHONUNBUFFERED=1
+ WORKDIR /app
+ 
+ COPY requirements.txt .
+@@ -8,4 +9,8 @@ RUN pip install --no-cache-dir -r requirements.txt
+ 
+ COPY . .
+ 
+-CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+\ No newline at end of file
++# Static files are collected at build time; a placeholder key is enough for this step.
++RUN SECRET_KEY=build-only python manage.py collectstatic --noinput
++
++# Railway sets PORT; local docker-compose overrides this command with runserver.
++CMD ["sh", "-c", "exec gunicorn Rhythmiq.wsgi --bind 0.0.0.0:${PORT:-8000} --workers 2 --threads 4 --timeout 60"]
+diff --git a/Rhythmiq/settings.py b/Rhythmiq/settings.py
+index 031bcb0..eec95bb 100644
+--- a/Rhythmiq/settings.py
++++ b/Rhythmiq/settings.py
+@@ -27,9 +27,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent
+ SECRET_KEY = os.getenv("SECRET_KEY")
+ 
+ # SECURITY WARNING: don't run with debug turned on in production!
+-DEBUG = True
++DEBUG = os.getenv("DEBUG", "0") == "1"
+ 
+ ALLOWED_HOSTS = [host.strip() for host in os.getenv('ALLOWED_HOSTS', '').split(',') if host.strip()]
++# Full origins (https://example.up.railway.app) allowed to submit forms over HTTPS.
++CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.getenv('CSRF_TRUSTED_ORIGINS', '').split(',') if o.strip()]
++# Railway terminates HTTPS at its proxy and forwards plain HTTP to the container.
++SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+ PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "")
+ VIBE_MOOD_ENABLED = os.getenv("VIBE_MOOD_ENABLED", "0") == "1"
+ # Recommendation prefetching runs in a background thread after an owner saves a vibe.
+@@ -60,6 +64,7 @@ INSTALLED_APPS = [
+ 
+ MIDDLEWARE = [
+     'django.middleware.security.SecurityMiddleware',
++    'whitenoise.middleware.WhiteNoiseMiddleware',
+     'django.contrib.sessions.middleware.SessionMiddleware',
+     'django.middleware.common.CommonMiddleware',
+     'django.middleware.csrf.CsrfViewMiddleware',
+@@ -139,6 +144,11 @@ USE_TZ = True
+ # https://docs.djangoproject.com/en/6.1/howto/static-files/
+ 
+ STATIC_URL = 'static/'
++STATIC_ROOT = BASE_DIR / 'staticfiles'
++STORAGES = {
++    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
++    'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'},
++}
+ 
+ 
+ # Email
+diff --git a/core/apps.py b/core/apps.py
+index ea52e75..1f53a04 100644
+--- a/core/apps.py
++++ b/core/apps.py
+@@ -20,6 +20,7 @@ class CoreConfig(AppConfig):
+         # Warm librosa in the process that serves requests, so the first preview
+         # analysis fits inside its time limit. RUN_MAIN marks runserver's serving
+         # child; --noreload serves from the main process.
+-        serving = os.getenv('RUN_MAIN') == 'true' or '--noreload' in sys.argv
++        serving = (os.getenv('RUN_MAIN') == 'true' or '--noreload' in sys.argv
++                   or 'gunicorn' in os.path.basename(sys.argv[0]))
+         if os.getenv('VIBE_WARM_UP') == '1' and serving:
+             threading.Thread(target=_warm_audio, name='vibe-warm-up', daemon=True).start()
+diff --git a/requirements.txt b/requirements.txt
+index 2232feb..b01cd8f 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -7,3 +7,5 @@ qrcode[pil]==8.2
+ stripe==14.4.2
+ librosa==1.0.1
+ av==18.0.0
++gunicorn==23.0.0
++whitenoise==6.9.0

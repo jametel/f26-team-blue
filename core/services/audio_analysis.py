@@ -8,6 +8,11 @@ from urllib.parse import urlsplit
 
 import requests
 
+import importlib.util
+
+def audio_available():
+    return all(importlib.util.find_spec(m) for m in ("librosa", "av"))
+
 SAMPLE_RATE = 22050
 MAX_BYTES = 2 * 1024 * 1024
 TIME_LIMIT = 5
