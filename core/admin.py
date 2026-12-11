@@ -3,8 +3,8 @@ from django import forms
 from django.utils import timezone
 
 from core.models import (
-    Song, SongDecision, SongSignal, SongRequest, UserProfile, Venue, VenueConfig, VenueSongBlacklist,
-    venueGenreFilter,
+    Payments, Queue, Song, SongDecision, SongSignal, SongRequest, UserProfile, Venue, VenueConfig,
+    VenueSongBlacklist, VibeFeedback, venueGenreFilter,
 )
 
 
@@ -96,5 +96,89 @@ class SongSignalAdmin(admin.ModelAdmin):
         obj.source = source
         obj.measured_at = timezone.now()
         super().save_model(request, obj, form, change)
-admin.site.register(SongRequest)
+@admin.register(SongRequest)
+class SongRequestAdmin(admin.ModelAdmin):
+    list_display = ('id', 'venue', 'song', 'requester', 'status', 'auto_selected', 'created_at')
+    list_filter = ('venue_id', 'status', 'auto_selected')
+    search_fields = ('song_id__title', 'song_id__artist', 'requested_by__username')
+    list_select_related = ('venue_id', 'song_id', 'requested_by')
+    date_hierarchy = 'created_at'
+    ordering = ('-created_at',)
+
+    @admin.display(description='Venue', ordering='venue_id__name')
+    def venue(self, obj):
+        return obj.venue_id
+
+    @admin.display(description='Song', ordering='song_id__title')
+    def song(self, obj):
+        return obj.song_id
+
+    @admin.display(description='Requested by')
+    def requester(self, obj):
+        return obj.requested_by.username if obj.requested_by else 'Guest'
+
+
+class ReadOnlyAdmin(admin.ModelAdmin):
+    """View-only listing: these rows change through the app so its rules always apply."""
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(Queue)
+class QueueAdmin(ReadOnlyAdmin):
+    # Play order: higher priority first, then position within the same priority.
+    list_display = ('venue', 'priority', 'position', 'song', 'request_status', 'added_at')
+    list_filter = ('venue_id',)
+    list_select_related = ('venue_id', 'song_request_id__song_id')
+    ordering = ('venue_id', '-priority', 'position')
+
+    @admin.display(description='Venue', ordering='venue_id__name')
+    def venue(self, obj):
+        return obj.venue_id
+
+    @admin.display(description='Song')
+    def song(self, obj):
+        return obj.song_request_id.song_id
+
+    @admin.display(description='Request status')
+    def request_status(self, obj):
+        return obj.song_request_id.get_status_display()
+
+
+@admin.register(Payments)
+class PaymentsAdmin(ReadOnlyAdmin):
+    list_display = ('id', 'venue', 'song', 'customer', 'amount', 'status', 'created_at')
+    list_filter = ('status', 'song_request_id__venue_id')
+    list_select_related = ('user_id__user', 'song_request_id__venue_id', 'song_request_id__song_id')
+    ordering = ('-created_at',)
+
+    @admin.display(description='Venue')
+    def venue(self, obj):
+        return obj.song_request_id.venue_id
+
+    @admin.display(description='Song')
+    def song(self, obj):
+        return obj.song_request_id.song_id
+
+    @admin.display(description='Customer')
+    def customer(self, obj):
+        return obj.user_id
+
+
+@admin.register(VibeFeedback)
+class VibeFeedbackAdmin(ReadOnlyAdmin):
+    """Staff decisions the Vibe Engine learns from."""
+    list_display = ('venue', 'song', 'source', 'label', 'reason', 'user', 'score_at_time', 'created_at')
+    list_filter = ('venue', 'source', 'label')
+    list_select_related = ('venue', 'song', 'user')
+    ordering = ('-created_at',)
+
+
 admin.site.register(UserProfile)
