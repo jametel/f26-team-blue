@@ -108,8 +108,14 @@ def create_priority_checkout(request, venue_slug, request_id):
     except stripe.StripeError:
         payment.status = "FAILED"
         payment.save(update_fields=["status"])
-        return JsonResponse(
-            {"error": "Unable to start checkout."},
+        return render(
+            request,
+            "core/checkout_error.html",
+            {
+                "venue": song_request.venue_id,
+                "venue_slug": venue_slug,
+                "error_message": "We couldn't start your checkout session. Please try again later.",
+            },
             status=502,
         )
 
