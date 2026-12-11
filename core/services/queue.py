@@ -6,27 +6,27 @@ from core.services.venue import lock_venue
 from core.services.vibe_feedback import record_transition
 
 
-@transaction.atomic
+@transaction.atomic # Ensure that the entire function runs in a single database transaction
 def update_request_status(venue, request_id, new_status, *, staff_user=None, reason='', playback_completed=False):
-    lock_venue(venue)
-    song_request = SongRequest.objects.select_for_update().get(pk=request_id, venue_id=venue)
+    lock_venue(venue) # Lock out the venue to prevent race conditions with the queue.
+    song_request = SongRequest.objects.select_for_update().get(pk=request_id, venue_id=venue) #Row-level lock the request
     allowed = {
         SongRequest.PENDING: {SongRequest.APPROVED, SongRequest.REJECTED},
         SongRequest.APPROVED: {SongRequest.PLAYED, SongRequest.REMOVED},
-    }
-    if new_status not in allowed.get(song_request.status, set()):
+    } # Allowed status transitions
+    if new_status not in allowed.get(song_request.status, set()): # Error if the new status is not allowed from the current status
         raise ValueError('Invalid request status transition.')
-    if new_status == SongRequest.APPROVED:
-        decision = song_request.decisions.order_by('-created_at', '-pk').first()
-        if decision and decision.outcome == SongDecision.Outcome.REJECT:
+    if new_status == SongRequest.APPROVED: # If approved, add to the queue
+        decision = song_request.decisions.order_by('-created_at', '-pk').first() # Get the most recent decision for the request
+        if decision and decision.outcome == SongDecision.Outcome.REJECT: # Prevent rejected songs from entering the queue
             raise ValueError('Rejected songs cannot enter the queue.')
-        last_position = Queue.objects.filter(venue_id=venue).aggregate(value=Max('position'))['value'] or 0
-        Queue.objects.create(venue_id=venue, song_request_id=song_request, position=last_position + 1)
+        last_position = Queue.objects.filter(venue_id=venue).aggregate(value=Max('position'))['value'] or 0 # Get last position
+        Queue.objects.create(venue_id=venue, song_request_id=song_request, position=last_position + 1) # Add request to the queue
     elif new_status in (SongRequest.PLAYED, SongRequest.REMOVED):
-        Queue.objects.filter(venue_id=venue, song_request_id=song_request).delete()
-    song_request.status = new_status
-    song_request.save(update_fields=['status'])
-    if staff_user is not None:
+        Queue.objects.filter(venue_id=venue, song_request_id=song_request).delete() # Remove request from the queue if played or removed
+    song_request.status = new_status # Update the request status
+    song_request.save(update_fields=['status']) # Save the updated status to the database
+    if staff_user is not None: # If a staff member is involved, record the transition for refund purposes
         record_transition(song_request, staff_user, reason=reason, playback_completed=playback_completed)
     return song_request
 

@@ -328,13 +328,13 @@ class SongRequest(models.Model):
     PLAYED = "PLAYED"
     REMOVED = "REMOVED"
     id = models.AutoField(primary_key=True)
-    user_id = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True)
-    venue_id = models.ForeignKey(Venue, on_delete=models.PROTECT, null=True, blank=True)
-    song_id = models.ForeignKey(Song, on_delete=models.CASCADE)
+    user_id = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True) # Set to null if the user is deleted, but keep the request for tracking.
+    venue_id = models.ForeignKey(Venue, on_delete=models.PROTECT, null=True, blank=True) # Protect the venue from deletion if there are requests associated with it.
+    song_id = models.ForeignKey(Song, on_delete=models.CASCADE) # The song being requested. If the song is deleted, the request is also deleted.
     requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
-                                     null=True, blank=True, related_name="song_requests")
-    session_key = models.CharField(max_length=40, blank=True, db_index=True)
-    legacy_unassigned = models.BooleanField(default=False)
+                                     null=True, blank=True, related_name="song_requests") # The user who made the request. If the user is deleted, the request is still kept for tracking.
+    session_key = models.CharField(max_length=40, blank=True, db_index=True) # Allows anonymous user to make a request without being logged in. This is used to track requests made by the same session.
+    legacy_unassigned = models.BooleanField(default=False) # Indicates if the request is from a legacy system and not assigned to a specific user.
     # Chosen by the Vibe Engine's recommendations rather than requested by a guest.
     auto_selected = models.BooleanField(default=False)
     status = models.CharField(max_length=20, choices=[
@@ -343,19 +343,19 @@ class SongRequest(models.Model):
         ("REJECTED", "Rejected"),
         ("PLAYED", "Played"),
         ("REMOVED", "Removed"),
-    ], default="PENDING")
-    created_at = models.DateTimeField(auto_now_add=True)
+    ], default="PENDING") # Status of the request.
+    created_at = models.DateTimeField(auto_now_add=True) # Timestamp when the request was created.
 
     class Meta:
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(venue_id__isnull=False) | models.Q(legacy_unassigned=True),
+                condition=models.Q(venue_id__isnull=False) | models.Q(legacy_unassigned=True), # Ensures that only requests with a venue or marked as legacy unassigned can be created.
                 name="request_has_venue_or_is_legacy",
             ),
         ]
 
     def __str__(self):
-        return f"{self.user_id} — {self.song_id} — {self.status}"
+        return f"{self.user_id} — {self.song_id} — {self.status}" # String representation of the SongRequest object, showing the user, song, and status.
 
 
 class SongDecision(models.Model):
@@ -428,16 +428,16 @@ class VenueSongBlacklist(models.Model):
 
 class Queue(models.Model):
     id = models.AutoField(primary_key=True)
-    venue_id = models.ForeignKey(Venue, on_delete=models.CASCADE)
-    song_request_id = models.ForeignKey(SongRequest, on_delete=models.CASCADE)
+    venue_id = models.ForeignKey(Venue, on_delete=models.CASCADE) # On deletion of the venue, the queue entries are also deleted.
+    song_request_id = models.ForeignKey(SongRequest, on_delete=models.CASCADE) # On deletion of the song request, the queue entry is also deleted.
     added_at = models.DateTimeField(auto_now_add=True)
     position = models.PositiveIntegerField()
     priority = models.SmallIntegerField(default=0)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=['venue_id', 'position'], name='unique_venue_queue_position'),
-            models.UniqueConstraint(fields=['song_request_id'], name='unique_queued_request'),
+            models.UniqueConstraint(fields=['venue_id', 'position'], name='unique_venue_queue_position'), # Ensures that each position in the queue is unique for a given venue
+            models.UniqueConstraint(fields=['song_request_id'], name='unique_queued_request'), # Ensures that each song request can only be in the queue once
         ]
 
 class Payments(models.Model):
