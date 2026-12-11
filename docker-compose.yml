@@ -1,8 +1,22 @@
 services:
   web:
     build: .
-    command: >
-      sh -c "python manage.py migrate && exec python manage.py runserver 0.0.0.0:8000"
+    # The image collects static files at build time, but the bind mount below
+    # hides them, so collect again into the (git-ignored) staticfiles/ folder.
+    # Without this, every page returns a 500 error when DEBUG is off.
+    # If DJANGO_SUPERUSER_USERNAME and DJANGO_SUPERUSER_PASSWORD are set in
+    # .env, an admin account is created on first start (skipped if it exists).
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        python manage.py collectstatic --noinput --verbosity 0
+        python manage.py migrate
+        if [ -n "$$DJANGO_SUPERUSER_USERNAME" ] && [ -n "$$DJANGO_SUPERUSER_PASSWORD" ]; then
+          python manage.py createsuperuser --noinput --email "$${DJANGO_SUPERUSER_EMAIL:-}" || true
+        fi
+        exec python manage.py runserver 0.0.0.0:8000
 
     # WEB_PORT is read from .env (git-ignored, per-machine). Defaults to 8000
     # so the standard port works for everyone; set WEB_PORT in your local .env
@@ -16,10 +30,8 @@ services:
     # Inside Docker, the Postgres service is reachable by its compose name "db",
     # not "localhost". This overrides DB_HOST from .env so the web container
     # connects to the db service. (Local direct runs keep using localhost.)
+    # DJANGO_SUPERUSER_* values come from .env through env_file above.
     environment:
-      DJANGO_SUPERUSER_USERNAME: ${DJANGO_SUPERUSER_USERNAME}
-      DJANGO_SUPERUSER_PASSWORD: ${DJANGO_SUPERUSER_PASSWORD}
-      DJANGO_SUPERUSER_EMAIL: ${DJANGO_SUPERUSER_EMAIL}
       DB_HOST: db
       # Warms audio analysis inside the server process (core/apps.py).
       VIBE_WARM_UP: "1"

@@ -5,7 +5,7 @@ RhythmiQ is a web app for venue song requests. Guests can search and request son
 ## Run locally
 
 1. Install and start Docker Desktop.
-2. Create a local `.env` file with `SECRET_KEY`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DB_PORT`. For Docker Compose, use PostgreSQL port `5432`. Optionally set `WEB_PORT`, which defaults to `8000`.
+2. Copy `.env.example` to `.env` and fill in `SECRET_KEY`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. For Docker Compose, keep PostgreSQL port `5432`. Optionally set `WEB_PORT`, which defaults to `8000`, and `PUBLIC_BASE_URL` for venue QR codes.
 3. Start the app:
 
    ```powershell
@@ -14,7 +14,7 @@ RhythmiQ is a web app for venue song requests. Guests can search and request son
 
 4. Open `http://localhost:8000`, or use the port set in `WEB_PORT`.
 
-The web service applies database migrations and warms the preview analyzer when it starts. The web image is about 1.2 GB. Back up an existing database before starting an upgraded version. See [database upgrades](docs/database-upgrades.md) for details.
+The web service collects static files, applies database migrations, and warms the preview analyzer when it starts. If `DJANGO_SUPERUSER_USERNAME` and `DJANGO_SUPERUSER_PASSWORD` are set, it also creates that admin account the first time. The web image is about 1.2 GB. Back up an existing database before starting an upgraded version. See [database upgrades](docs/database-upgrades.md) for details.
 
 ## Documentation
 
