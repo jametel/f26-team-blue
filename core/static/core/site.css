@@ -36,6 +36,55 @@ html {
     scroll-behavior: smooth;
 }
 
+/* Hide the page scrollbar. The page still scrolls with the wheel, touch and keyboard. */
+html,
+body {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+    display: none;
+}
+
+/* After a button reloads the page at the same scroll position (keep-scroll.js),
+   confirmation messages appear here instead of at the top of the page. */
+.messages.messages-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    z-index: 20;
+    width: min(560px, calc(100% - 32px));
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    gap: 8px;
+    cursor: pointer;
+    transition: opacity 0.4s ease;
+}
+
+.messages.messages-toast li {
+    padding: 14px 18px;
+    border-radius: 14px;
+    background: var(--panel2);
+    border: 1px solid var(--metric-border);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+}
+
+.messages.messages-toast li.error,
+.messages.messages-toast li.warning {
+    border-color: var(--orange);
+    color: var(--error-text);
+}
+
+.messages.messages-toast.is-hidden {
+    opacity: 0;
+    pointer-events: none;
+}
+
 body {
     margin: 0;
     min-height: 100vh;
