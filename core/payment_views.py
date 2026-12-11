@@ -14,6 +14,7 @@ from django.shortcuts import render
 from core.models import Venue
 
 from core.models import Payments, Queue, SongRequest, UserProfile
+from core.services.priority_ui import priority_context
 
 
 @login_required(login_url="login")
@@ -217,5 +218,5 @@ def priority_demo(request, venue_slug):
 
     return render(request, "core/priority_demo.html", {
         "venue": venue,
-        "song_requests": requests,
+        **priority_context(request, venue, requests),
     })

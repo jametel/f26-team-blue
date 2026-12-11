@@ -29,6 +29,7 @@ from core.services.vibe_engine import evaluate_request, prepare_song, record_dec
 from core.services.venue_qr import venue_public_url, venue_qr_png
 from core.services.venue import lock_venue
 from core.venue_context import current_venue
+from core.services.priority_ui import priority_context
 
 
 def home(request):
@@ -272,7 +273,7 @@ def customer_dashboard(request, venue_slug=None):
                                    to_attr='vibe_decisions'))
         .order_by("-created_at")
     )
-    return render(request, "core/customer_dashboard.html", {"requests": my_requests})
+    return render(request, "core/customer_dashboard.html", priority_context(request, venue, my_requests))
 
 
 @require_POST

@@ -20,6 +20,7 @@ class CoreConfig(AppConfig):
         # Warm librosa in the process that serves requests, so the first preview
         # analysis fits inside its time limit. RUN_MAIN marks runserver's serving
         # child; --noreload serves from the main process.
-        serving = os.getenv('RUN_MAIN') == 'true' or '--noreload' in sys.argv
+        serving = (os.getenv('RUN_MAIN') == 'true' or '--noreload' in sys.argv
+                   or 'gunicorn' in os.path.basename(sys.argv[0]))
         if os.getenv('VIBE_WARM_UP') == '1' and serving:
             threading.Thread(target=_warm_audio, name='vibe-warm-up', daemon=True).start()

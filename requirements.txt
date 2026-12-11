@@ -7,3 +7,5 @@ qrcode[pil]==8.2
 stripe==14.4.2
 librosa==1.0.1
 av==18.0.0
+gunicorn==23.0.0
+whitenoise==6.9.0

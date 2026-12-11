@@ -8,6 +8,8 @@ from core.models import Song, SongAnalysis
 from core.services.audio_analysis import AnalysisBusy, AnalysisError, analyze_preview
 from core.services.song_signals import ANALYZER_VERSION, write_signal
 
+from core.services.audio_analysis import audio_available
+
 MAX_ATTEMPTS = 3
 RETRY_DELAY = timedelta(minutes=1)
 
@@ -16,6 +18,8 @@ RETRY_DELAY = timedelta(minutes=1)
 def ensure_analysis(song):
     # A song can be requested at multiple venues. A concurrent venue should
     # proceed with unknown values instead of waiting on the same download.
+    if not audio_available():
+        return None
     locked = Song.objects.select_for_update(skip_locked=True).filter(pk=song.pk).first()
     if locked is None:
         return
