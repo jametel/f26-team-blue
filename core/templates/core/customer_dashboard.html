@@ -14,7 +14,12 @@
     <p class="muted">Shows requests sent to {{ current_venue.name }} from this device{% if user.is_authenticated %} or while logged in as {{ user.username }}{% endif %}. Requests made on another phone or at another venue appear there instead.</p>
 </section>
 
-<section class="panel dashboard-panel">
+{% if checkout_result == "returned" %}
+    <p class="priority-notice" role="status">Returned from checkout. Payment is confirmed only after Stripe verifies it; check the payment status below.</p>
+{% elif checkout_result == "cancelled" %}
+    <p class="priority-notice" role="status">Checkout cancelled. No payment is confirmed by this return.</p>
+{% endif %}
+<section class="panel dashboard-panel" id="customer-requests">
 
     <div class="panel-heading">
         <div>
@@ -54,9 +59,10 @@
                 {% endwith %}
             </div>
 
-            <span class="status-pill">
+            <span class="status-pill status-{{ r.status|lower }}">
                 {{ r.get_status_display }}
             </span>
+            {% include "core/priority_action.html" with venue=current_venue %}
 
         </div>
 
@@ -82,5 +88,24 @@
     {% endif %}
 
 </section>
-
+<p class="muted">Request and payment statuses refresh automatically every 15 seconds.</p>
+<script>
+(() => {
+    let busy = false;
+    document.addEventListener('submit', event => {
+        if (event.target.matches('.priority-form')) busy = true;
+    });
+    setInterval(async () => {
+        if (busy || document.hidden || document.querySelector('#customer-requests :focus')) return;
+        try {
+            const response = await fetch(window.location.href, {cache: 'no-store'});
+            if (!response.ok) return;
+            const html = new DOMParser().parseFromString(await response.text(), 'text/html');
+            const next = html.getElementById('customer-requests');
+            const current = document.getElementById('customer-requests');
+            if (next && current && !busy && !current.contains(document.activeElement)) current.replaceWith(next);
+        } catch (_) { /* Keep the existing dashboard if refresh fails. */ }
+    }, 15000);
+})();
+</script>
 {% endblock %}
