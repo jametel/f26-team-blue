@@ -1,0 +1,28 @@
+{% extends "core/base.html" %}
+
+{% block content %}
+<div style="max-width: 600px; margin: 60px auto; padding: 24px;">
+    <div style="background: #172b23; border: 1px solid #496353; border-radius: 16px; padding: 32px; text-align: center;">
+
+        <div style="font-size: 42px; color: #f5b97a;">
+            &#9888;
+        </div>
+
+        <h1>Unable to start checkout</h1>
+
+        <p role="alert" style="color: #c2d5c8;">
+            {{ error_message }}
+        </p>
+
+        <p style="color: #a8bdb0; font-size: 14px;">
+            You can return to your requests to check your payment status.
+        </p>
+
+        <a class="btn btn-primary"
+           href="{% url 'venue_customer_dashboard' venue_slug %}">
+            Back to My Requests
+        </a>
+
+    </div>
+</div>
+{% endblock %}

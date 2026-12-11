@@ -1,15 +1,21 @@
 {% if user.is_authenticated and r.requested_by_id == user.id %}
 <div class="priority-action">
     {% if r.priority_paid %}
-        <span class="status-pill status-approved">Test payment confirmed</span>
+        <span class="status-pill status-approved">✓ Test payment confirmed</span>
+        <small>Securely verified by Stripe. No real money charged.</small>
         <small>Queue boost not enabled yet.</small>
     {% elif r.priority_pending %}
         <span class="status-pill status-pending">Payment awaiting confirmation</span>
         <small>If you cancelled checkout, ask staff before retrying.</small>
     {% elif r.status == "APPROVED" and r.priority_queued %}
-        {% if r.priority_failed %}<small>Previous checkout failed.</small>{% endif %}
+        {% if r.priority_failed %}
+            <small role="alert" style="color: #f5b97a;">
+                Previous checkout was unsuccessful. Please try again.
+            </small>
+        {% endif %}
         {% if priority_available %}
-            <form class="priority-form" method="post" action="{% url 'venue_priority_checkout' venue.slug r.pk %}">
+            <form class="priority-form" method="post" action="{% url 'venue_priority_checkout' venue.slug r.pk %}"
+                  onsubmit="const btn = this.querySelector('button[type=submit]'); if (btn.disabled) return false; btn.disabled = true; btn.textContent = 'Redirecting to secure checkout...'; btn.style.opacity = '0.65'; btn.style.cursor = 'wait';">
                 {% csrf_token %}
                 <button type="submit" class="btn btn-primary btn-small">Test priority checkout — ${{ priority_price|floatformat:2 }}</button>
             </form>
