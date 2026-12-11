@@ -1366,3 +1366,13 @@ td {
     background: #2c2546;
     color: #ddd4ff
 }
+
+/* Customer priority checkout and request status */
+.priority-action { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: 100%; }
+.priority-action:empty { display: none; }
+.priority-action small { color: var(--text-muted); font-size: .8rem; }
+.priority-action .btn { white-space: normal; text-align: center; }
+.priority-notice { padding: 12px 16px; border: 1px solid var(--status-pill-border); border-radius: 12px; background: var(--panel2); }
+.status-pill.status-pending { background: #4c381c; border-color: #9b7438; color: #ffe0a3; }
+.status-pill.status-approved { background: #29462b; border-color: #587648; color: #d5f4ce; }
+@media (max-width: 600px) { .priority-action { flex-basis: 100%; } }

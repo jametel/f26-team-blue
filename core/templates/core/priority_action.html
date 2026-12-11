@@ -1,0 +1,24 @@
+{% if user.is_authenticated and r.requested_by_id == user.id %}
+<div class="priority-action">
+    {% if r.priority_paid %}
+        <span class="status-pill status-approved">Test payment confirmed</span>
+        <small>Queue boost not enabled yet.</small>
+    {% elif r.priority_pending %}
+        <span class="status-pill status-pending">Payment awaiting confirmation</span>
+        <small>If you cancelled checkout, ask staff before retrying.</small>
+    {% elif r.status == "APPROVED" and r.priority_queued %}
+        {% if r.priority_failed %}<small>Previous checkout failed.</small>{% endif %}
+        {% if priority_available %}
+            <form class="priority-form" method="post" action="{% url 'venue_priority_checkout' venue.slug r.pk %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-primary btn-small">Test priority checkout — ${{ priority_price|floatformat:2 }}</button>
+            </form>
+            <small>Test mode only · Does not change queue position.</small>
+        {% else %}
+            <small>Priority checkout is not configured.</small>
+        {% endif %}
+    {% endif %}
+</div>
+{% elif not user.is_authenticated and r.status == "APPROVED" and r.priority_queued %}
+    <small class="muted">Priority testing requires a request made while signed in.</small>
+{% endif %}
