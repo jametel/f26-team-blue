@@ -3,10 +3,10 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model, login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import UserCreationForm
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.db import transaction
 from django.db.models import Count, Prefetch, Q
-from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
+from django.http import Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_POST
@@ -45,7 +45,7 @@ def select_venue(request, venue_slug):
 def venue_qr(request, venue_slug):
     venue = get_object_or_404(Venue, slug=venue_slug)
     if not roles.can_manage_venue(request.user, venue):
-        return HttpResponseForbidden('You cannot manage this venue.')
+        raise PermissionDenied('You cannot manage this venue.')
     try:
         public_url = venue_public_url(venue)
     except ImproperlyConfigured as error:
@@ -57,7 +57,7 @@ def venue_qr(request, venue_slug):
 def venue_qr_image(request, venue_slug):
     venue = get_object_or_404(Venue, slug=venue_slug)
     if not roles.can_manage_venue(request.user, venue):
-        return HttpResponseForbidden('You cannot manage this venue.')
+        raise PermissionDenied('You cannot manage this venue.')
     try:
         image = venue_qr_png(venue)
     except ImproperlyConfigured:
@@ -241,7 +241,7 @@ def select_dashboard_venue(request, venue_slug):
     venue = get_object_or_404(Venue, slug=venue_slug)
     role = roles.get_role(request.user)
     if role in (roles.OWNER, roles.STAFF) and not roles.can_manage_venue(request.user, venue):
-        return HttpResponseForbidden("You cannot manage this venue.")
+        raise PermissionDenied("You cannot manage this venue.")
     request.session['venue_slug'] = venue.slug
     return redirect('dashboard')
 
@@ -338,7 +338,7 @@ def request_song(request, song_id, venue_slug=None):
 def set_request_availability(request, venue_slug):
     venue = get_object_or_404(Venue, slug=venue_slug)
     if not roles.can_manage_venue(request.user, venue):
-        return HttpResponseForbidden("You cannot manage this venue.")
+        raise PermissionDenied("You cannot manage this venue.")
     value = request.POST.get('enabled')
     if value not in ('true', 'false'):
         return HttpResponseBadRequest('Invalid request availability.')
@@ -361,7 +361,7 @@ def staff_dashboard(request, venue_slug=None):
         messages.info(request, "Choose a venue to manage requests.")
         return redirect('home')
     if not roles.can_manage_venue(request.user, venue):
-        return HttpResponseForbidden("You cannot manage this venue.")
+        raise PermissionDenied("You cannot manage this venue.")
     fill_queue(venue)
     song_requests = (
         SongRequest.objects.filter(venue_id=venue)
@@ -424,7 +424,8 @@ def _venue_queue(venue):
     """Approved queue in play order: higher priority first, then position."""
     return (
         Queue.objects.filter(venue_id=venue, song_request_id__venue_id=venue)
-        .select_related('song_request_id__song_id').order_by('-priority', 'position', 'pk')
+        .select_related('song_request_id__song_id', 'song_request_id__requested_by')
+        .order_by('-priority', 'position', 'pk')
     )
 
 
@@ -433,7 +434,7 @@ def _venue_queue(venue):
 def update_request(request, request_id, venue_slug=None):
     venue = current_venue(request, venue_slug)
     if not venue or not roles.can_manage_venue(request.user, venue):
-        return HttpResponseForbidden("You cannot manage this venue.")
+        raise PermissionDenied("You cannot manage this venue.")
     song_request = get_object_or_404(SongRequest, pk=request_id, venue_id=venue)
     new_status = request.POST.get("status")
     try:
@@ -506,7 +507,7 @@ def play_song(request, song_id):
 def resolve_queue_playback(request, venue_slug, entry_id):
     venue = get_object_or_404(Venue, slug=venue_slug)
     if not roles.can_manage_venue(request.user, venue):
-        return HttpResponseForbidden('You cannot manage this venue.')
+        raise PermissionDenied('You cannot manage this venue.')
     entry = get_object_or_404(
         Queue.objects.select_related('song_request_id__song_id'),
         pk=entry_id, venue_id=venue, song_request_id__venue_id=venue,
@@ -533,7 +534,7 @@ def _managed_venue(request, venue_slug):
 def venue_player(request, venue_slug):
     venue = get_object_or_404(Venue, slug=venue_slug)
     if not roles.can_manage_venue(request.user, venue):
-        return HttpResponseForbidden('You cannot manage this venue.')
+        raise PermissionDenied('You cannot manage this venue.')
     return render(request, 'core/venue_player.html', {'venue': venue})
 
 
@@ -597,7 +598,7 @@ def venue_player_finished(request, venue_slug, entry_id):
 def change_queue(request, venue_slug, entry_id):
     venue = current_venue(request, venue_slug)
     if not roles.can_manage_venue(request.user, venue):
-        return HttpResponseForbidden("You cannot manage this venue.")
+        raise PermissionDenied("You cannot manage this venue.")
     entry = get_object_or_404(Queue, pk=entry_id, venue_id=venue, song_request_id__venue_id=venue)
     action = request.POST.get('action')
     try:
@@ -633,7 +634,7 @@ def owner_dashboard(request, venue_slug=None):
         messages.info(request, "Choose a venue to manage it.")
         return redirect('home')
     if not roles.can_own_venue(request.user, venue):
-        return HttpResponseForbidden("You do not own this venue.")
+        raise PermissionDenied("You do not own this venue.")
     return redirect("venue_staff_dashboard", venue_slug=venue.slug)
 
 
@@ -642,13 +643,13 @@ def owner_dashboard(request, venue_slug=None):
 def set_user_role(request, user_id, venue_slug=None):
     venue = current_venue(request, venue_slug)
     if not venue or not (request.user.is_superuser or venue.owner_id == request.user.pk):
-        return HttpResponseForbidden("You do not own this venue.")
+        raise PermissionDenied("You do not own this venue.")
     target = get_object_or_404(get_user_model(), pk=user_id)
     new_role = request.POST.get("role")
     if not venue.staff.filter(pk=target.pk).exists():
-        return HttpResponseForbidden("This user is not staff at this venue.")
+        raise PermissionDenied("This user is not staff at this venue.")
     if target.staff_venues.exclude(pk=venue.pk).exists() or target.owned_venues.exists():
-        return HttpResponseForbidden("This user also belongs to another venue.")
+        raise PermissionDenied("This user also belongs to another venue.")
     if new_role not in (roles.CUSTOMER, roles.STAFF):
         messages.error(request, "Invalid role.")
     elif target == request.user:

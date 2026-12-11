@@ -26,7 +26,7 @@ def update_request_status(venue, request_id, new_status, *, staff_user=None, rea
         Queue.objects.filter(venue_id=venue, song_request_id=song_request).delete() # Remove request from the queue if played or removed
     song_request.status = new_status # Update the request status
     song_request.save(update_fields=['status']) # Save the updated status to the database
-    if staff_user is not None: # If a staff member is involved, record the transition for refund purposes
+    if staff_user is not None: # If a staff member is involved, record their decision as Vibe Engine feedback so the venue's vibe can learn from it
         record_transition(song_request, staff_user, reason=reason, playback_completed=playback_completed)
     return song_request
 

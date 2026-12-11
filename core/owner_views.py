@@ -2,9 +2,10 @@
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied
 from django.db import models, transaction
 from django.db.models import Count, Q
-from django.http import Http404, HttpResponseBadRequest, HttpResponseForbidden
+from django.http import Http404, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 
@@ -99,7 +100,7 @@ def remove_staff(request, venue, user_id):
         venue = lock_venue(venue)
         target = venue.staff.filter(pk=user_id).first()
         if target is None or target == request.user or target.is_superuser or target.pk == venue.owner_id:
-            return HttpResponseForbidden("This user cannot be removed from the team.")
+            raise PermissionDenied("This user cannot be removed from the team.")
         venue.staff.remove(target)
         # The role is account-wide, so keep it while they still belong to a venue.
         if (roles.get_role(target) == roles.STAFF
@@ -215,7 +216,7 @@ def venue_vibe(request, venue):
         if action == 'copy':
             source = get_object_or_404(VenueVibe.objects.select_related('venue'), pk=_posted_id(request, 'source'))
             if not roles.can_own_venue(request.user, source.venue):
-                return HttpResponseForbidden("You do not own the source venue.")
+                raise PermissionDenied("You do not own the source venue.")
             initial = {name: getattr(source, name) for name in VenueVibeForm.Meta.fields if name != "mood_weights"}
         else:
             initial = suggest_ranges(venue)

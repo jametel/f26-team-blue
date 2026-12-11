@@ -1,0 +1,21 @@
+{% load static %}<!DOCTYPE html>
+{# Rendered without a request or context processors, so it must not extend base.html. #}
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Something went wrong - RhythmiQ</title>
+    <link rel="stylesheet" href="{% static 'core/site.css' %}">
+</head>
+<body>
+<main>
+    <section class="page-heading">
+        <h1>Something went wrong<span class="gradient-text">.</span></h1>
+        <p>The server hit an error. Please try again in a moment.</p>
+    </section>
+    <section class="panel">
+        <p><a class="btn btn-primary" href="/">Back to home</a></p>
+    </section>
+</main>
+</body>
+</html>

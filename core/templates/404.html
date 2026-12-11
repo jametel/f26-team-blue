@@ -1,0 +1,11 @@
+{% extends "core/base.html" %}
+{% block title %}Page not found - RhythmiQ{% endblock %}
+{% block content %}
+<section class="page-heading">
+    <h1>Page not found<span class="gradient-text">.</span></h1>
+    <p>We couldn't find that page or venue. Check the link, or scan the venue's QR code again.</p>
+</section>
+<section class="panel">
+    <p><a class="btn btn-primary" href="{% url 'home' %}">Choose a venue</a></p>
+</section>
+{% endblock %}

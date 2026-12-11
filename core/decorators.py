@@ -1,6 +1,6 @@
 from functools import wraps
+from django.core.exceptions import PermissionDenied
 from django.shortcuts import get_object_or_404, redirect
-from django.http import HttpResponseForbidden
 from django.views.decorators.http import require_POST
 
 from core.models import Venue
@@ -30,7 +30,7 @@ def role_required(allowed_roles):
                 return redirect(f"{redirect_login_url()}?next={request.path}")
 
             if get_role(request.user) not in allowed_roles:
-                return HttpResponseForbidden(
+                raise PermissionDenied(
                     "You do not have permission to access this page."
                 )
 
@@ -52,7 +52,7 @@ def venue_owner_action(view_function):
     def wrapper(request, venue_slug, *args, **kwargs):
         venue = get_object_or_404(Venue, slug=venue_slug)
         if not can_own_venue(request.user, venue):
-            return HttpResponseForbidden("You do not own this venue.")
+            raise PermissionDenied("You do not own this venue.")
         return view_function(request, venue, *args, **kwargs)
 
     return role_required([OWNER])(require_POST(wrapper))

@@ -2720,3 +2720,46 @@ class VibeRecommendationTests(TestCase):
         Song.objects.filter(pk=self.songs[1].pk).update(title='Rec 0 (Live)')
         added = fill_queue(self.venue)
         self.assertEqual([song.pk for song in added], [self.songs[2].pk])
+
+
+class DemoReadinessTests(TestCase):
+    """Error pages, admin views for the database walkthrough, and queue labels."""
+
+    def setUp(self):
+        self.venue = Venue.objects.create(name='Readiness venue')
+        self.staff = make_user('ready_staff', roles.STAFF)
+        self.venue.staff.add(self.staff)
+        self.customer = make_user('ready_customer', roles.CUSTOMER)
+        song = Song.objects.create(id='ready-song', title='Ready Song', artist='Ready Artist')
+        self.request = SongRequest.objects.create(
+            song_id=song, venue_id=self.venue, requested_by=self.customer,
+        )
+        update_request_status(self.venue, self.request.pk, SongRequest.APPROVED)
+
+    def test_denied_page_is_styled_and_explains_the_reason(self):
+        self.client.login(username='ready_customer', password=PASSWORD)
+        response = self.client.get(reverse('venue_staff_dashboard', args=[self.venue.slug]))
+        self.assertEqual(response.status_code, 403)
+        self.assertTemplateUsed(response, '403.html')
+        self.assertContains(response, 'Access denied', status_code=403)
+        self.assertContains(response, 'You do not have permission to access this page.', status_code=403)
+
+    def test_admin_shows_queue_payments_requests_and_feedback_read_only(self):
+        from core.models import Payments, UserProfile
+        User.objects.create_superuser('ready_admin', password=PASSWORD)
+        profile, _ = UserProfile.objects.get_or_create(user=self.customer)
+        Payments.objects.create(user_id=profile, song_request_id=self.request, amount=1)
+        self.client.login(username='ready_admin', password=PASSWORD)
+        for model in ('queue', 'payments', 'songrequest', 'vibefeedback'):
+            with self.subTest(model=model):
+                response = self.client.get(reverse(f'admin:core_{model}_changelist'))
+                self.assertEqual(response.status_code, 200)
+        self.assertContains(self.client.get(reverse('admin:core_queue_changelist')), 'Ready Song')
+        self.assertEqual(self.client.get(reverse('admin:core_queue_add')).status_code, 403)
+
+    def test_staff_queue_names_signed_in_requester(self):
+        self.client.login(username='ready_staff', password=PASSWORD)
+        html = self.client.get(reverse('venue_staff_dashboard', args=[self.venue.slug])).content.decode()
+        queue = html[html.index('Approved queue'):html.index('Recent requests')]
+        self.assertIn('ready_customer', queue)
+        self.assertNotIn('Guest request', queue)
