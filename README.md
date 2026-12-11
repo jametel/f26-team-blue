@@ -2,6 +2,10 @@
 
 RhythmiQ is a web app for venue song requests. Guests can search and request songs without an account, while venue staff manage requests and the queue.
 
+## Live demo
+
+The live demo can be accessed on [Railway](https://f26-team-blue-production.up.railway.app/)
+
 ## Run locally
 
 1. Install and start Docker Desktop.
