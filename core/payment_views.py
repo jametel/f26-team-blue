@@ -103,7 +103,7 @@ def create_priority_checkout(request, venue_slug, request_id):
             cancel_url=return_url + "?checkout=cancelled",
             metadata={"payment_id": str(payment.pk)},
             api_key=secret_key,
-            idempotency_key=f"rhytmiq-payment-{payment.pk}",
+            idempotency_key=f"rhytmiq-{request.get_host()}-payment-{payment.pk}",
         )
     except stripe.StripeError:
         payment.status = "FAILED"
